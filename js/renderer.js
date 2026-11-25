@@ -28,6 +28,18 @@ let renderMarksTimer = null;
 let toastTimer = null;
 let faceRenderToken = 0;
 
+export function updateBaseOpacityUI() {
+  const op = clamp(state.baseOpacity, 0, 1);
+  if (els.underLayer) els.underLayer.setAttribute('opacity', String(round(op, 2)));
+  if (els.overLayer) els.overLayer.setAttribute('opacity', String(round(op, 2)));
+  const slider = document.querySelector('#baseOpacitySlider');
+  if (slider && document.activeElement !== slider) {
+    slider.value = String(Math.round(op * 100));
+  }
+  const readout = document.querySelector('#baseOpacityVal');
+  if (readout) readout.textContent = `${Math.round(op * 100)}%`;
+}
+
 export function renderStaticFace() {
   const paletteId = state.paletteId;
   const eyeTone = state.eyeTone;
@@ -36,6 +48,7 @@ export function renderStaticFace() {
   els.svgDefs.innerHTML = buildDefs();
   els.underLayer.innerHTML = buildUnderLayer(paletteId, eyeTone);
   els.overLayer.innerHTML = buildOverLayer(paletteId, eyeTone);
+  updateBaseOpacityUI();
   if (els.faceDesc) {
     els.faceDesc.textContent = `虎兽人面纹画布，${getPreset().name}毛色，${state.mirrorMode ? '镜面对称开启' : '自由单侧模式'}。`;
   }
@@ -356,6 +369,13 @@ export function updateViewportTransform() {
   if (els.zoomResetBtn) {
     els.zoomResetBtn.textContent = `${Math.round(state.zoom * 100)}%`;
   }
+  if (els.resetViewBtn) {
+    const dirty =
+      Math.abs(state.zoom - 1) > 0.01 ||
+      Math.abs(state.panX) > 0.5 ||
+      Math.abs(state.panY) > 0.5;
+    els.resetViewBtn.classList.toggle('is-dirty', dirty);
+  }
 }
 
 export function updateCanvasBgUI() {
@@ -537,6 +557,15 @@ export function renderLookPanel() {
         <span class="badge-muted">${p.en}</span>
       </div>
       <div class="palette-grid">${paletteCards}</div>
+      <div class="opacity-control">
+        <div class="field-head">
+          <span>虎头底图浓度</span>
+          <span class="val" id="baseOpacityVal">${Math.round(state.baseOpacity * 100)}%</span>
+        </div>
+        <div class="slider-row">
+          <input type="range" class="studio-range" id="baseOpacitySlider" min="0" max="100" step="1" value="${Math.round(state.baseOpacity * 100)}" aria-label="虎头底图不透明度" />
+        </div>
+      </div>
     </div>
 
     <div class="section-block">
@@ -630,6 +659,7 @@ export function renderUI() {
   updateAxisUI();
   updateMirrorUI();
   updateToolUI();
+  updateBaseOpacityUI();
   updateHistoryUI();
   updateViewportTransform();
   updateCanvasBgUI();

@@ -30,6 +30,7 @@ export const state = {
   exportBackground: false,
   activeTab: 'mark',
   canvasBg: 'light',
+  baseOpacity: 0.72,
   zoom: 1,
   panX: 0,
   panY: 0
@@ -79,6 +80,7 @@ export function bindDomElements() {
     zoomOutBtn: $('#zoomOutBtn'),
     zoomResetBtn: $('#zoomResetBtn'),
     zoomInBtn: $('#zoomInBtn'),
+    resetViewBtn: $('#resetViewBtn'),
     bgButtons: $$('[data-canvas-bg]'),
     randomizeBtn: $('#randomizeBtn'),
     copySvgBtn: $('#copySvgBtn'),

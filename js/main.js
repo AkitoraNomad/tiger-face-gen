@@ -30,6 +30,7 @@ import {
   showToast,
   syncSeedUI,
   updateAxisUI,
+  updateBaseOpacityUI,
   updateCanvasBgUI,
   updateHistoryUI
 } from './renderer.js';
@@ -148,6 +149,11 @@ function handleLookPanelClick(evt) {
 }
 
 function handleLookPanelInput(evt) {
+  if (evt.target.id === 'baseOpacitySlider') {
+    state.baseOpacity = Number(evt.target.value) / 100;
+    updateBaseOpacityUI();
+    return;
+  }
   if (evt.target.id === 'customInkPicker') {
     if (!inkPickerSnapshot) inkPickerSnapshot = designSnapshot();
     state.ink = evt.target.value;
@@ -383,7 +389,8 @@ function attachEvents() {
   els.redoBtn.addEventListener('click', () => { cancelActiveDraft(); redo(); });
   els.zoomOutBtn.addEventListener('click', () => stepZoom(-0.2));
   els.zoomInBtn.addEventListener('click', () => stepZoom(0.2));
-  els.zoomResetBtn.addEventListener('click', resetViewport);
+  els.zoomResetBtn.addEventListener('click', () => resetViewport({ notify: true }));
+  els.resetViewBtn.addEventListener('click', () => resetViewport({ notify: true }));
 
   els.bgButtons.forEach(btn => {
     btn.addEventListener('click', () => {

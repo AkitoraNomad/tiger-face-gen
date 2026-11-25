@@ -119,6 +119,10 @@
     <symbol id="i-reset" viewBox="0 0 24 24">
       <path d="M4.4 8.2A8.1 8.1 0 1 1 4 13.8M4.4 8.2V3.9M4.4 8.2h4.2"/>
     </symbol>
+    <symbol id="i-fit" viewBox="0 0 24 24">
+      <path d="M4.5 9V5.5A1 1 0 0 1 5.5 4.5H9M15 4.5h3.5a1 1 0 0 1 1 1V9M19.5 15v3.5a1 1 0 0 1-1 1H15M9 19.5H5.5a1 1 0 0 1-1-1V15"/>
+      <circle cx="12" cy="12" r="2.2"/>
+    </symbol>
     <symbol id="i-palette" viewBox="0 0 24 24">
       <path d="M12 3.5a8.5 8.5 0 1 0 0 17h1.4a2.1 2.1 0 0 0 1.6-3.4 2.1 2.1 0 0 1 1.6-3.4H18a2.5 2.5 0 0 0 2.5-2.5A7.7 7.7 0 0 0 12 3.5Z"/>
       <circle cx="8.2" cy="10" r="1" fill="currentColor" stroke="none"/>
@@ -253,9 +257,13 @@
             <button class="tool-btn" id="zoomOutBtn" title="缩小画布 (-)" aria-label="缩小">
               <svg class="i" aria-hidden="true"><use href="#i-minus"/></svg>
             </button>
-            <button class="zoom-readout" id="zoomResetBtn" title="重置缩放与位置 (0)">100%</button>
+            <button class="zoom-readout" id="zoomResetBtn" title="当前缩放比例（点击恢复 100%）">100%</button>
             <button class="tool-btn" id="zoomInBtn" title="放大画布 (+)" aria-label="放大">
               <svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>
+            </button>
+            <button class="tool-pill-btn" id="resetViewBtn" title="恢复默认视图与居中位置 (快捷键 0)" aria-label="恢复默认视图">
+              <svg class="i" aria-hidden="true"><use href="#i-fit"/></svg>
+              <span>默认视图</span>
             </button>
           </div>
           <span class="tool-sep"></span>

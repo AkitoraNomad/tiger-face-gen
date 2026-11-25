@@ -67,11 +67,12 @@ export function stepZoom(delta) {
   setZoom(round(state.zoom + delta, 2));
 }
 
-export function resetViewport() {
+export function resetViewport({ notify = false } = {}) {
   state.zoom = 1;
   state.panX = 0;
   state.panY = 0;
   updateViewportTransform();
+  if (notify) showToast('<b>已恢复默认视图</b> <span class="mono">100% · 居中</span>');
 }
 
 export function onCanvasWheel(evt) {
