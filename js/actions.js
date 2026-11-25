@@ -1,5 +1,5 @@
 /* ============================================================
-   State-mutating commands: history, generation, marks & look
+   State-mutating commands: history, generation, drawing, marks
    ============================================================ */
 
 import { EYE_TONES, GROUPS, GROUP_MAP, MOTIFS, PALETTES, PRESETS } from './config.js';
@@ -8,6 +8,8 @@ import {
   bestHandleNodeIndex,
   cloneMark,
   copyNode,
+  inferZoneFromNodes,
+  mirrorNodes,
   splitNodeSegment
 } from './geometry.js';
 import {
@@ -26,6 +28,7 @@ import {
 import { buildGeneratedMarks, generateForehead, makeExtraMark, numberMarks } from './generator.js';
 import {
   renderConstraintChips,
+  renderHeaderStats,
   renderMarkPanel,
   renderMarks,
   renderSelectionOverlay,
@@ -34,7 +37,9 @@ import {
   showTab,
   showToast,
   syncSeedUI,
-  updateHistoryUI
+  updateHistoryUI,
+  updateMirrorUI,
+  updateToolUI
 } from './renderer.js';
 
 export function pushHistory(snapshot = designSnapshot()) {
@@ -78,6 +83,140 @@ export function redo() {
   showToast('<b>已重做</b> <span class="mono">REDO</span>');
 }
 
+export function setTool(toolName) {
+  if (!['select', 'brush', 'pen', 'shape'].includes(toolName)) return;
+  state.tool = toolName;
+  updateToolUI();
+  renderSelectionOverlay();
+}
+
+export function toggleMirrorMode(forceValue = null) {
+  const next = typeof forceValue === 'boolean' ? forceValue : !state.mirrorMode;
+  if (next === state.mirrorMode) return;
+  state.mirrorMode = next;
+  updateMirrorUI();
+  renderConstraintChips();
+  renderHeaderStats();
+  if (state.activeTab === 'export') renderUI();
+  showToast(
+    next
+      ? '<b>镜面对称已开启</b> <span class="mono">新绘与编辑自动双侧同步</span>'
+      : '<b>镜面对称已关闭</b> <span class="mono">可自由绘制与编辑单侧面纹</span>'
+  );
+}
+
+export function clearAllMarks() {
+  if (state.marks.length > 0) pushHistory();
+  state.marks = [];
+  state.hiddenGroups = [];
+  state.lockedGroups = [];
+  state.selectedId = null;
+  state.selectedNode = 0;
+  state.seed = 'BLANK';
+  if (state.tool === 'select') state.tool = 'brush';
+  renderMarks({ animate: false });
+  renderSelectionOverlay();
+  renderUI();
+  showToast('<b>已新建空白画布</b> <span class="mono">已切至画笔工具 · Ctrl+Z 可恢复</span>');
+}
+
+export function addCustomMark(nodes, { groupId = null, mirrored = state.mirrorMode } = {}) {
+  if (!nodes || nodes.length < 3) return null;
+  const resolvedGroup =
+    groupId && GROUP_MAP[groupId]
+      ? groupId
+      : state.drawZone !== 'auto' && GROUP_MAP[state.drawZone]
+        ? state.drawZone
+        : inferZoneFromNodes(nodes);
+
+  pushHistory();
+  if (state.hiddenGroups.includes(resolvedGroup)) {
+    state.hiddenGroups = state.hiddenGroups.filter(g => g !== resolvedGroup);
+  }
+  const mark = {
+    id: nextMarkId(),
+    groupId: resolvedGroup,
+    mirrored: Boolean(mirrored),
+    nodes: nodes.map(copyNode)
+  };
+  state.marks.push(mark);
+  const ordered = [];
+  for (const g of GROUPS) ordered.push(...state.marks.filter(m => m.groupId === g.id));
+  state.marks = ordered;
+  state.selectedId = mark.id;
+  state.selectedNode = bestHandleNodeIndex(mark);
+  renderMarks({ animate: false });
+  renderSelectionOverlay();
+  renderUI();
+  return mark;
+}
+
+/* When Mirror Mode is OFF and the user drags a mirrored mark, split it into
+   two independent single-sided marks so only the dragged side moves! */
+export function splitMirroredMarkForSide(mark, draggedSide) {
+  if (!mark || mark.mirrored === false) return mark;
+  const originalNodes = mark.nodes.map(copyNode);
+  const mirroredCopyNodes = mirrorNodes(originalNodes);
+
+  // Convert existing mark into right/original independent half
+  mark.mirrored = false;
+
+  // Create sibling independent mark for the opposite side
+  const sibling = {
+    id: nextMarkId(),
+    groupId: mark.groupId,
+    mirrored: false,
+    nodes: mirroredCopyNodes
+  };
+  const idx = state.marks.indexOf(mark);
+  state.marks.splice(idx + 1, 0, sibling);
+
+  const activeMark = draggedSide === 'mirror' ? sibling : mark;
+  state.selectedId = activeMark.id;
+  if (draggedSide === 'mirror') {
+    // Reversed node order in mirrorNodes maps node index i -> n - 1 - i
+    state.selectedNode = clamp(
+      activeMark.nodes.length - 1 - state.selectedNode,
+      0,
+      activeMark.nodes.length - 1
+    );
+  }
+  renderMarks({ animate: false });
+  return activeMark;
+}
+
+export function toggleSelectedMarkMirror() {
+  const mark = getSelectedMark();
+  if (!mark) return;
+  pushHistory();
+  mark.mirrored = mark.mirrored === false;
+  renderMarks({ animate: false });
+  renderSelectionOverlay();
+  renderUI();
+  showToast(
+    mark.mirrored
+      ? '<b>该笔触已开启双侧镜像</b> <span class="mono">BILATERAL</span>'
+      : '<b>该笔触已转为单侧独立</b> <span class="mono">SINGLE SIDE</span>'
+  );
+}
+
+export function setSelectedMarkGroup(groupId) {
+  const mark = getSelectedMark();
+  if (!mark || !GROUP_MAP[groupId] || mark.groupId === groupId) return;
+  pushHistory();
+  mark.groupId = groupId;
+  if (state.hiddenGroups.includes(groupId)) {
+    state.hiddenGroups = state.hiddenGroups.filter(g => g !== groupId);
+  }
+  const ordered = [];
+  for (const g of GROUPS) ordered.push(...state.marks.filter(m => m.groupId === g.id));
+  state.marks = ordered;
+  renderMarks({ animate: false });
+  renderSelectionOverlay();
+  renderUI();
+  showToast(`<b>已移至「${GROUP_MAP[groupId].name}」</b>`);
+}
+
 export function regenerateMarksWithSeed(
   seed,
   { preserveLocks = true, animate = true, motifOverride = null } = {}
@@ -98,7 +237,7 @@ export function regenerateMarksWithSeed(
     constrained: state.constrained,
     motif,
     preserveLocks
-  });
+  }).map(m => ({ ...m, mirrored: m.mirrored !== false }));
   state.selectedId = null;
   state.selectedNode = 0;
   renderMarks({ animate });
@@ -137,6 +276,7 @@ export function applyPreset(presetId, { record = true, animate = true, notify = 
   state.motif = preset.motif;
   state.seed = preset.seed;
   state.constrained = true;
+  state.mirrorMode = true;
   state.hiddenGroups = [];
   state.lockedGroups = [];
   state.selectedId = null;
@@ -147,7 +287,7 @@ export function applyPreset(presetId, { record = true, animate = true, notify = 
     constrained: true,
     motif: preset.motif,
     preserveLocks: false
-  });
+  }).map(m => ({ ...m, mirrored: true }));
   renderStaticFace();
   renderMarks({ animate });
   renderSelectionOverlay();
@@ -173,7 +313,10 @@ export function applyMotif(motifId) {
   const preset = getPreset();
   const style = { ...preset.style };
   const rng = mulberry32(hashSeed(`motif|${state.seed}|${motifId}|${preset.id}`));
-  const foreheadMarks = numberMarks(generateForehead(rng, motifId, style));
+  const foreheadMarks = numberMarks(generateForehead(rng, motifId, style)).map(m => ({
+    ...m,
+    mirrored: true
+  }));
   const others = state.marks.filter(m => m.groupId !== 'forehead');
   const merged = [...foreheadMarks, ...others];
   const all = [];
@@ -200,7 +343,10 @@ export function resetLookToPreset() {
   state.motif = preset.motif;
   const style = { ...preset.style };
   const rng = mulberry32(hashSeed(`reset-look|${state.seed}|${preset.id}|${preset.motif}`));
-  const forehead = numberMarks(generateForehead(rng, preset.motif, style));
+  const forehead = numberMarks(generateForehead(rng, preset.motif, style)).map(m => ({
+    ...m,
+    mirrored: true
+  }));
   state.marks = [...forehead, ...state.marks.filter(m => m.groupId !== 'forehead')];
   const all = [];
   for (const g of GROUPS) all.push(...state.marks.filter(m => m.groupId === g.id));
@@ -219,6 +365,7 @@ export function addMarkToGroup(groupId) {
   if (!GROUP_MAP[groupId]) return;
   pushHistory();
   const mark = makeExtraMark(groupId);
+  mark.mirrored = state.mirrorMode;
   if (state.hiddenGroups.includes(groupId)) {
     state.hiddenGroups = state.hiddenGroups.filter(g => g !== groupId);
   }
@@ -226,6 +373,7 @@ export function addMarkToGroup(groupId) {
   const ordered = [];
   for (const g of GROUPS) ordered.push(...state.marks.filter(m => m.groupId === g.id));
   state.marks = ordered;
+  state.tool = 'select';
   state.selectedId = mark.id;
   state.selectedNode = bestHandleNodeIndex(mark);
   showTab('mark');
@@ -245,8 +393,8 @@ export function duplicateSelectedMark() {
   copy.id = nextMarkId();
   copy.nodes = copy.nodes.map(n => {
     const node = copyNode(n);
-    node.x = clamp(node.x + 9, 320, 638);
-    node.y = clamp(node.y + 11, 10, 790);
+    node.x = clamp(node.x + 10, 4, 636);
+    node.y = clamp(node.y + 12, 8, 792);
     return node;
   });
   state.marks.push(copy);
@@ -255,7 +403,7 @@ export function duplicateSelectedMark() {
   renderMarks({ animate: false });
   renderSelectionOverlay();
   renderUI();
-  showToast('<b>已复制笔触</b> <span class="mono">已沿轮廓轻移 9 × 11</span>');
+  showToast('<b>已复制笔触</b> <span class="mono">已沿轮廓轻移</span>');
 }
 
 export function deleteSelectedMark() {
@@ -359,10 +507,12 @@ export function selectMarkById(id, { tab = false, node = null } = {}) {
     state.hiddenGroups = state.hiddenGroups.filter(g => g !== mark.groupId);
     renderMarks({ animate: false });
   }
+  state.tool = 'select';
   state.selectedId = mark.id;
   state.selectedNode =
     node == null ? bestHandleNodeIndex(mark) : clamp(node, 0, mark.nodes.length - 1);
   if (tab) showTab('mark');
+  updateToolUI();
   renderSelectionOverlay();
   renderMarkPanel();
 }

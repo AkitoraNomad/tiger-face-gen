@@ -114,42 +114,42 @@ export const PRESETS = [
   {
     id: 'bengal', name: '孟加拉', en: 'BENGAL', plate: 'NO. 01',
     seed: 'B-0324', paletteId: 'bengal', motif: 'wang',
-    tagline: '王脊额纹 · 浓墨重纹',
-    ranges: { brow: [2, 3], cheek: [4, 6], jaw: [1, 3], muzzle: [1, 2] },
-    style: { width: 1.06, length: 1.02, curve: 1.0, noise: 1.0 },
-    note: '宽面 · 重墨 · 颧颊纹'
+    tagline: '眉心菱纹 · 长颊弧刃',
+    ranges: { brow: [2, 2], cheek: [3, 4], jaw: [1, 2], muzzle: [0, 1] },
+    style: { width: 1.0, length: 1.0, curve: 1.0, noise: 0.85 },
+    note: '长颊主纹 · 眼尾弧钩'
   },
   {
     id: 'snow', name: '霜白', en: 'SNOW', plate: 'NO. 02',
     seed: 'SN-0712', paletteId: 'snow', motif: 'crescent',
     tagline: '月弧细纹 · 霜色长绒',
-    ranges: { brow: [1, 2], cheek: [3, 4], jaw: [1, 2], muzzle: [1, 2] },
-    style: { width: 0.72, length: 1.12, curve: 0.72, noise: 0.62 },
-    note: '细笔 · 高挑 · 霜色系'
+    ranges: { brow: [1, 2], cheek: [2, 3], jaw: [1, 1], muzzle: [0, 1] },
+    style: { width: 0.78, length: 1.04, curve: 0.8, noise: 0.62 },
+    note: '细笔 · 清雅 · 霜色系'
   },
   {
     id: 'ink', name: '玄墨', en: 'INK', plate: 'NO. 03',
     seed: 'IN-1846', paletteId: 'ink', motif: 'flame',
     tagline: '焰冠密纹 · 墨烟重影',
-    ranges: { brow: [2, 3], cheek: [5, 7], jaw: [2, 3], muzzle: [1, 3] },
-    style: { width: 1.2, length: 0.96, curve: 1.22, noise: 1.32 },
-    note: '密布 · 宽笔 · 炭灰系'
+    ranges: { brow: [2, 3], cheek: [4, 5], jaw: [2, 3], muzzle: [1, 2] },
+    style: { width: 1.14, length: 1.0, curve: 1.15, noise: 1.1 },
+    note: '密布 · 浓墨 · 炭灰系'
   },
   {
     id: 'gold', name: '金砂', en: 'GOLD', plate: 'NO. 04',
     seed: 'AU-2209', paletteId: 'gold', motif: 'peak',
     tagline: '山脊纹 · 金砂日轮',
-    ranges: { brow: [2, 3], cheek: [4, 6], jaw: [2, 3], muzzle: [1, 3] },
-    style: { width: 1.02, length: 1.05, curve: 0.88, noise: 0.86 },
-    note: '金砂 · 中密 · 暖重纹'
+    ranges: { brow: [2, 2], cheek: [3, 4], jaw: [1, 2], muzzle: [0, 2] },
+    style: { width: 0.98, length: 1.02, curve: 0.92, noise: 0.82 },
+    note: '金砂 · 锐角 · 暖重纹'
   },
   {
     id: 'ember', name: '赤烟', en: 'EMBER', plate: 'NO. 05',
     seed: 'EM-0927', paletteId: 'ember', motif: 'wang',
-    tagline: '赤烟王脊 · 窄面长纹',
-    ranges: { brow: [2, 3], cheek: [3, 5], jaw: [1, 3], muzzle: [1, 2] },
-    style: { width: 0.92, length: 1.08, curve: 1.14, noise: 1.08 },
-    note: '长纹 · 窄面 · 赤铜系'
+    tagline: '赤烟眉纹 · 劲削颊纹',
+    ranges: { brow: [2, 3], cheek: [3, 4], jaw: [1, 2], muzzle: [0, 1] },
+    style: { width: 0.92, length: 1.05, curve: 1.08, noise: 0.96 },
+    note: '劲削 · 长弧 · 赤铜系'
   }
 ];
 

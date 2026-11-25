@@ -14,6 +14,12 @@ export const state = {
   ink: PALETTES.bengal.ink,
   seed: 'B-0324',
   constrained: true,
+  mirrorMode: true,
+  tool: 'select', // 'select' | 'brush' | 'pen' | 'shape'
+  brushSize: 13,
+  brushCap: 'taper-both', // 'taper-both' | 'taper-end' | 'round'
+  shapeKind: 'diamond', // 'diamond' | 'oval' | 'crescent'
+  drawZone: 'auto', // 'auto' | 'forehead' | 'brow' | 'cheek' | 'jaw' | 'muzzle'
   marks: [],
   hiddenGroups: [],
   lockedGroups: [],
@@ -22,7 +28,11 @@ export const state = {
   showAxis: true,
   exportScope: 'full',
   exportBackground: false,
-  activeTab: 'mark'
+  activeTab: 'mark',
+  canvasBg: 'light',
+  zoom: 1,
+  panX: 0,
+  panY: 0
 };
 
 export const history = { past: [], future: [] };
@@ -32,6 +42,7 @@ export const els = {};
 export function bindDomElements() {
   Object.assign(els, {
     presetList: $('#presetList'),
+    newBlankBtn: $('#newBlankBtn'),
     seedInput: $('#seedInput'),
     seedHint: $('#seedHint'),
     seedApplyBtn: $('#seedApplyBtn'),
@@ -40,10 +51,9 @@ export function bindDomElements() {
     constraintChips: $('#constraintChips'),
     constraintNote: $('#constraintNote'),
     stagePresetName: $('#stagePresetName'),
-    stagePresetEn: $('#stagePresetEn'),
     stageSpecimenSub: $('#stageSpecimenSub'),
-    specimenIndex: $('#specimenIndex'),
-    markCountInline: $('#markCountInline'),
+    artboard: $('#artboard'),
+    canvasViewport: $('#canvasViewport'),
     faceSvg: $('#faceSvg'),
     faceDesc: $('#faceDesc'),
     svgDefs: $('#svgDefs'),
@@ -51,25 +61,31 @@ export function bindDomElements() {
     overLayer: $('#overLayer'),
     markLayer: $('#markLayer'),
     markClipWrap: $('#markClipWrap'),
+    draftLayer: $('#draftLayer'),
     interactionLayer: $('#interactionLayer'),
     markPanelContent: $('#markPanelContent'),
     lookPanelContent: $('#lookPanelContent'),
     exportPanelContent: $('#exportPanelContent'),
     tabButtons: $$('.tab'),
     tabPanels: $$('.tab-panel'),
+    toolButtons: $$('.dock-tool[data-tool]'),
+    toolOptionsBar: $('#toolOptionsBar'),
+    mirrorToggleBtn: $('#mirrorToggleBtn'),
+    mirrorStateText: $('#mirrorStateText'),
     axisToggleBtn: $('#axisToggleBtn'),
     symGuide: $('#symGuide'),
     undoBtn: $('#undoBtn'),
     redoBtn: $('#redoBtn'),
+    zoomOutBtn: $('#zoomOutBtn'),
+    zoomResetBtn: $('#zoomResetBtn'),
+    zoomInBtn: $('#zoomInBtn'),
+    bgButtons: $$('[data-canvas-bg]'),
     randomizeBtn: $('#randomizeBtn'),
     copySvgBtn: $('#copySvgBtn'),
     exportSvgBtn: $('#exportSvgBtn'),
     copySeedBtn: $('#copySeedBtn'),
     metricMarks: $('#metricMarks'),
-    metricZones: $('#metricZones'),
     seedChipText: $('#seedChipText'),
-    plateSeed: $('#plateSeed'),
-    plateMarks: $('#plateMarks'),
     toast: $('#toast'),
     toastText: $('#toastText')
   });
@@ -118,6 +134,10 @@ export function groupCount(id) {
   return marksInGroup(id).length;
 }
 
+export function groupStrokeCount(id) {
+  return marksInGroup(id).reduce((sum, m) => sum + (m.mirrored === false ? 1 : 2), 0);
+}
+
 export function getAllMotifLabel() {
   return (MOTIFS.find(m => m.id === state.motif) || MOTIFS[0]).name;
 }
@@ -125,9 +145,10 @@ export function getAllMotifLabel() {
 export function markCountSummary() {
   const visible = visibleMarks();
   const zones = new Set(visible.map(m => m.groupId));
+  const strokes = visible.reduce((sum, m) => sum + (m.mirrored === false ? 1 : 2), 0);
   return {
     shapes: visible.length,
-    strokes: visible.length * 2,
+    strokes,
     zones: zones.size,
     totalShapes: state.marks.length
   };
@@ -154,6 +175,7 @@ export function designSnapshot() {
     eyeTone: state.eyeTone,
     ink: state.ink,
     seed: state.seed,
+    mirrorMode: state.mirrorMode,
     marks: state.marks.map(cloneMark),
     hiddenGroups: [...state.hiddenGroups],
     lockedGroups: [...state.lockedGroups],
@@ -169,6 +191,7 @@ export function restoreSnapshot(snap) {
   state.eyeTone = snap.eyeTone;
   state.ink = snap.ink;
   state.seed = snap.seed;
+  if (typeof snap.mirrorMode === 'boolean') state.mirrorMode = snap.mirrorMode;
   state.marks = snap.marks.map(cloneMark);
   state.hiddenGroups = [...snap.hiddenGroups];
   state.lockedGroups = [...snap.lockedGroups];

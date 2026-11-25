@@ -8,6 +8,13 @@ import { els, getPreset, markCountSummary, state } from './state.js';
 import { ensureLayerUrls, getLayerUrlsSync } from './tiger-base.js';
 import { showToast } from './renderer.js';
 
+const EXPORT_BG_MAP = {
+  light: '#eef0f4',
+  white: '#ffffff',
+  dark: '#181c26',
+  checker: '#ffffff'
+};
+
 export function buildExportSVG(layerUrls = getLayerUrlsSync(state.paletteId, state.eyeTone)) {
   const clone = els.faceSvg.cloneNode(true);
   clone.setAttribute('xmlns', SVG_NS);
@@ -20,6 +27,8 @@ export function buildExportSVG(layerUrls = getLayerUrlsSync(state.paletteId, sta
 
   const interaction = clone.querySelector('#interactionLayer');
   if (interaction) interaction.remove();
+  const draft = clone.querySelector('#draftLayer');
+  if (draft) draft.remove();
 
   if (state.exportScope === 'marks') {
     const under = clone.querySelector('#underLayer');
@@ -29,7 +38,7 @@ export function buildExportSVG(layerUrls = getLayerUrlsSync(state.paletteId, sta
     const title = clone.querySelector('title');
     if (title) title.textContent = '虎兽人面纹 · 仅纹路矢量';
     const desc = clone.querySelector('desc');
-    if (desc) desc.textContent = `种子 ${state.seed} · 双侧对称贝塞尔面纹 · Tiger Mark Atelier`;
+    if (desc) desc.textContent = `种子 ${state.seed} · 双侧对称贝塞尔面纹 · Tiger Mark Studio`;
   } else {
     const baseImg = clone.querySelector('#tm-tiger-base');
     const overImg = clone.querySelector('#tm-tiger-over');
@@ -60,14 +69,14 @@ export function buildExportSVG(layerUrls = getLayerUrlsSync(state.paletteId, sta
     rect.setAttribute('y', '0');
     rect.setAttribute('width', '640');
     rect.setAttribute('height', '800');
-    rect.setAttribute('fill', '#eadac1');
+    rect.setAttribute('fill', EXPORT_BG_MAP[state.canvasBg] || '#eef0f4');
     const firstLayer = clone.querySelector('#underLayer') || clone.querySelector('#markClipWrap');
     clone.insertBefore(rect, firstLayer || null);
   }
 
   const metadata = document.createElementNS(SVG_NS, 'metadata');
   metadata.textContent = JSON.stringify({
-    generator: 'Tiger Mark Atelier',
+    generator: 'Tiger Mark Studio',
     preset: getPreset().en,
     motif: state.motif,
     seed: state.seed,

@@ -157,6 +157,91 @@ export function mirrorPoint(pt) {
   return { x: 640 - pt.x, y: pt.y };
 }
 
+/* Build an organic closed cubic-Bézier feline marking along an arbitrary
+   multi-point spine with per-sample half-widths. Supports double-tapered
+   teardrops/diamonds, curved cheek hooks, and sweeping sideburn bands. */
+export function makeCurvedBlade(spine, widths, opts = {}) {
+  if (!spine || spine.length < 2) return [];
+  const n = spine.length;
+  const sharpStart = opts.sharpStart ?? false;
+  const sharpEnd = opts.sharpEnd ?? true;
+  const flatRoot = opts.flatRoot ?? false;
+  const tension = opts.tension ?? 0.86;
+  const offsetBias = opts.bias ?? 0; // asymmetry between left/right sides (-0.4..0.4)
+
+  const normals = [];
+  for (let i = 0; i < n; i++) {
+    const prev = spine[Math.max(0, i - 1)];
+    const next = spine[Math.min(n - 1, i + 1)];
+    const dx = next.x - prev.x;
+    const dy = next.y - prev.y;
+    const len = Math.hypot(dx, dy) || 1;
+    normals.push({ x: -dy / len, y: dx / len });
+  }
+
+  const leftSide = [];
+  const rightSide = [];
+  const startIdx = sharpStart ? 1 : 0;
+  const endIdx = sharpEnd ? n - 2 : n - 1;
+
+  for (let i = startIdx; i <= endIdx; i++) {
+    const p = spine[i];
+    const nm = normals[i];
+    const hw = Math.max(0.35, (widths[i] ?? widths[widths.length - 1] ?? 4) * 0.5);
+    const lScale = 1 + offsetBias;
+    const rScale = 1 - offsetBias;
+    leftSide.push({ x: p.x + nm.x * hw * lScale, y: p.y + nm.y * hw * lScale });
+    rightSide.push({ x: p.x - nm.x * hw * rScale, y: p.y - nm.y * hw * rScale });
+  }
+
+  const contour = [];
+  if (sharpStart) contour.push({ x: spine[0].x, y: spine[0].y });
+  contour.push(...leftSide);
+  if (sharpEnd) contour.push({ x: spine[n - 1].x, y: spine[n - 1].y });
+  contour.push(...rightSide.slice().reverse());
+
+  const clean = [];
+  for (const pt of contour) {
+    const last = clean[clean.length - 1];
+    if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 0.35) {
+      clean.push({ x: pt.x, y: pt.y });
+    }
+  }
+  if (clean.length > 2) {
+    const first = clean[0];
+    const last = clean[clean.length - 1];
+    if (Math.hypot(first.x - last.x, first.y - last.y) <= 0.35) clean.pop();
+  }
+
+  const nodes = fitClosedHandles(clean, tension);
+
+  if (sharpStart && nodes[0]) {
+    nodes[0].hIn.x *= 0.42;
+    nodes[0].hIn.y *= 0.42;
+    nodes[0].hOut.x *= 0.42;
+    nodes[0].hOut.y *= 0.42;
+  }
+  if (sharpEnd) {
+    const tipIndex = (sharpStart ? 1 : 0) + leftSide.length;
+    const tipNode = nodes[tipIndex];
+    if (tipNode) {
+      tipNode.hIn.x *= 0.42;
+      tipNode.hIn.y *= 0.42;
+      tipNode.hOut.x *= 0.42;
+      tipNode.hOut.y *= 0.42;
+    }
+  }
+  if (flatRoot && nodes.length >= 3) {
+    const first = nodes[0];
+    const last = nodes[nodes.length - 1];
+    first.hIn = { x: 0, y: 0 };
+    last.hOut = { x: 0, y: 0 };
+    first.smooth = false;
+    last.smooth = false;
+  }
+  return nodes;
+}
+
 export function copyNode(n) {
   return {
     x: n.x,
@@ -171,8 +256,179 @@ export function cloneMark(mark) {
   return {
     id: mark.id,
     groupId: mark.groupId,
+    mirrored: mark.mirrored !== false,
     nodes: mark.nodes.map(copyNode)
   };
+}
+
+/* Mirror a closed cubic-Bézier node list horizontally across x = 320.
+   Reverses winding order so hIn / hOut tangents stay geometrically exact. */
+export function mirrorNodes(nodes) {
+  return nodes
+    .slice()
+    .reverse()
+    .map(n => ({
+      x: 640 - n.x,
+      y: n.y,
+      hIn: { x: -(n.hOut?.x || 0), y: n.hOut?.y || 0 },
+      hOut: { x: -(n.hIn?.x || 0), y: n.hIn?.y || 0 },
+      smooth: n.smooth !== false
+    }));
+}
+
+/* Ramer-Douglas-Peucker simplification for freehand brush strokes. */
+export function simplifyPolyline(pts, epsilon = 4.2) {
+  if (!pts || pts.length <= 2) return pts ? pts.slice() : [];
+  const a = pts[0];
+  const b = pts[pts.length - 1];
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const denom = Math.hypot(dx, dy);
+  let maxDist = -1;
+  let splitIdx = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const p = pts[i];
+    const d =
+      denom < 0.001
+        ? Math.hypot(p.x - a.x, p.y - a.y)
+        : Math.abs(dy * p.x - dx * p.y + b.x * a.y - b.y * a.x) / denom;
+    if (d > maxDist) {
+      maxDist = d;
+      splitIdx = i;
+    }
+  }
+  if (maxDist > epsilon) {
+    const left = simplifyPolyline(pts.slice(0, splitIdx + 1), epsilon);
+    const right = simplifyPolyline(pts.slice(splitIdx), epsilon);
+    return [...left.slice(0, -1), ...right];
+  }
+  return [a, b];
+}
+
+/* Resample a polyline to a clean count of evenly-spaced spine anchors. */
+function resamplePolyline(pts, maxPts = 9) {
+  if (pts.length <= 2) return pts;
+  const dists = [0];
+  for (let i = 1; i < pts.length; i++) {
+    dists.push(dists[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+  }
+  const total = dists[dists.length - 1];
+  if (total < 1) return [pts[0], pts[pts.length - 1]];
+  const count = clamp(Math.round(total / 26) + 2, 3, maxPts);
+  const out = [];
+  for (let k = 0; k < count; k++) {
+    const target = (total * k) / (count - 1);
+    let idx = 1;
+    while (idx < dists.length - 1 && dists[idx] < target) idx++;
+    const segLen = Math.max(0.0001, dists[idx] - dists[idx - 1]);
+    const t = (target - dists[idx - 1]) / segLen;
+    out.push({
+      x: lerp(pts[idx - 1].x, pts[idx].x, t),
+      y: lerp(pts[idx - 1].y, pts[idx].y, t)
+    });
+  }
+  return out;
+}
+
+/* Convert a freehand pointer polyline into a clean closed Bézier tiger stripe. */
+export function buildBrushStroke(rawPts, size = 13, cap = 'taper-both') {
+  if (!rawPts || rawPts.length < 2) return null;
+  const simplified = simplifyPolyline(rawPts, 3.8);
+  const spine = resamplePolyline(simplified, 9);
+  if (spine.length < 2) return null;
+  const n = spine.length;
+  const widths = spine.map((_, i) => {
+    const t = n === 1 ? 0.5 : i / (n - 1);
+    if (cap === 'round') {
+      return size * (0.86 + 0.14 * Math.sin(Math.PI * t));
+    }
+    if (cap === 'taper-end') {
+      return Math.max(1.2, size * (0.95 * Math.pow(1 - t, 0.52) + 0.08));
+    }
+    // Default 'taper-both': sleek feline blade tapering sharply at both ends
+    return Math.max(1.2, size * Math.pow(Math.sin(Math.PI * t), 0.58));
+  });
+  return makeCurvedBlade(spine, widths, {
+    sharpStart: cap === 'taper-both',
+    sharpEnd: cap !== 'round',
+    tension: 0.88
+  });
+}
+
+/* Build an editable closed Bézier primitive from a drag bounding box. */
+export function buildShapeNodes(kind, x0, y0, x1, y1) {
+  const cx = (x0 + x1) * 0.5;
+  const cy = (y0 + y1) * 0.5;
+  const rx = Math.max(4, Math.abs(x1 - x0) * 0.5);
+  const ry = Math.max(4, Math.abs(y1 - y0) * 0.5);
+
+  if (kind === 'oval') {
+    const k = 0.55228475;
+    return [
+      { x: cx, y: cy - ry, hIn: { x: -rx * k, y: 0 }, hOut: { x: rx * k, y: 0 }, smooth: true },
+      { x: cx + rx, y: cy, hIn: { x: 0, y: -ry * k }, hOut: { x: 0, y: ry * k }, smooth: true },
+      { x: cx, y: cy + ry, hIn: { x: rx * k, y: 0 }, hOut: { x: -rx * k, y: 0 }, smooth: true },
+      { x: cx - rx, y: cy, hIn: { x: 0, y: ry * k }, hOut: { x: 0, y: -ry * k }, smooth: true }
+    ];
+  }
+
+  if (kind === 'crescent') {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len;
+    const ny = dx / len;
+    const arch = len * 0.22;
+    const spine = [
+      { x: x0, y: y0 },
+      { x: lerp(x0, x1, 0.35) + nx * arch * 0.78, y: lerp(y0, y1, 0.35) + ny * arch * 0.78 },
+      { x: lerp(x0, x1, 0.68) + nx * arch * 0.82, y: lerp(y0, y1, 0.68) + ny * arch * 0.82 },
+      { x: x1, y: y1 }
+    ];
+    const thick = clamp(len * 0.2, 6, 26);
+    return makeCurvedBlade(spine, [1.2, thick, thick * 0.82, 1.2], {
+      sharpStart: true,
+      sharpEnd: true,
+      tension: 0.88
+    });
+  }
+
+  // Default: sleek feline diamond spear
+  const nodes = fitClosedHandles(
+    [
+      { x: cx, y: cy - ry },
+      { x: cx + rx, y: cy },
+      { x: cx, y: cy + ry },
+      { x: cx - rx, y: cy }
+    ],
+    0.42
+  );
+  nodes[0].smooth = false;
+  nodes[2].smooth = false;
+  nodes[0].hIn = { x: -rx * 0.14, y: ry * 0.18 };
+  nodes[0].hOut = { x: rx * 0.14, y: ry * 0.18 };
+  nodes[2].hIn = { x: rx * 0.14, y: -ry * 0.18 };
+  nodes[2].hOut = { x: -rx * 0.14, y: -ry * 0.18 };
+  return nodes;
+}
+
+/* Infer the best anatomical facial zone from a stroke's centroid. */
+export function inferZoneFromNodes(nodes) {
+  if (!nodes || !nodes.length) return 'cheek';
+  let sx = 0;
+  let sy = 0;
+  for (const n of nodes) {
+    sx += n.x;
+    sy += n.y;
+  }
+  const cx = sx / nodes.length;
+  const cy = sy / nodes.length;
+  const distMid = Math.abs(cx - 320);
+  if (cy < 326 && distMid < 78) return 'forehead';
+  if (cy < 392 && distMid >= 78) return 'brow';
+  if (cy >= 435 && cy <= 515 && distMid < 104) return 'muzzle';
+  if (cy > 508) return 'jaw';
+  return 'cheek';
 }
 
 export function splitNodeSegment(mark, segmentIndex, t) {

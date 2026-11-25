@@ -6,6 +6,7 @@ import { GROUP_MAP, MOTIFS, PALETTES, PRESETS } from './config.js';
 import { escapeHTML, makeRandomSeed, normalizeSeed, setClipboard } from './utils.js';
 import {
   bindDomElements,
+  designSnapshot,
   els,
   getSelectedMark,
   getSelectedNode,
@@ -23,11 +24,13 @@ import {
   renderPresetList,
   renderSelectionOverlay,
   renderStaticFace,
+  renderToolOptions,
   renderUI,
   showTab,
   showToast,
   syncSeedUI,
   updateAxisUI,
+  updateCanvasBgUI,
   updateHistoryUI
 } from './renderer.js';
 import {
@@ -35,10 +38,12 @@ import {
   applyMotif,
   applyPreset,
   applySeedFromInput,
+  clearAllMarks,
   deleteSelectedMark,
   deleteSelectedNode,
   duplicateSelectedMark,
   insertNodeAfterSelected,
+  pushHistory,
   randomizeMarks,
   redo,
   regenerateMarksWithSeed,
@@ -48,17 +53,35 @@ import {
   setEyeTone,
   setInk,
   setPalette,
+  setSelectedMarkGroup,
+  setTool,
   toggleGroupHidden,
   toggleGroupLock,
+  toggleMirrorMode,
   toggleNodeSmooth,
+  toggleSelectedMarkMirror,
   undo
 } from './actions.js';
-import { nudgeSelectedNode, onCanvasDoubleClick, onCanvasPointerDown } from './editor.js';
+import {
+  cancelActiveDraft,
+  finishPenPath,
+  hasPenDraft,
+  nudgeSelectedNode,
+  onCanvasDoubleClick,
+  onCanvasPointerDown,
+  onCanvasWheel,
+  popPenAnchor,
+  resetViewport,
+  setSpacePanMode,
+  stepZoom
+} from './editor.js';
 import { buildExportSVG, copySVG, downloadSVG, exportFileName } from './exporter.js';
+
+let inkPickerSnapshot = null;
 
 function handleMarkPanelClick(evt) {
   const actionEl = evt.target.closest('[data-action]');
-  if (!actionEl || actionEl.disabled) return;
+  if (!actionEl || actionEl.disabled || actionEl.tagName === 'SELECT') return;
   const action = actionEl.dataset.action;
 
   if (action === 'select-group') {
@@ -69,7 +92,7 @@ function handleMarkPanelClick(evt) {
       renderMarks({ animate: false });
     }
     if (!available.length) {
-      showToast(`<b>「${GROUP_MAP[groupId].name}」暂无笔触</b> <span class="mono">使用右侧 ＋ 添加</span>`);
+      showToast(`<b>「${GROUP_MAP[groupId].name}」暂无笔触</b> <span class="mono">点击右侧 ＋ 或使用画笔绘制</span>`);
       renderUI();
       return;
     }
@@ -80,6 +103,7 @@ function handleMarkPanelClick(evt) {
   if (action === 'select-node') { selectNode(Number(actionEl.dataset.node)); return; }
   if (action === 'duplicate-mark') { duplicateSelectedMark(); return; }
   if (action === 'delete-mark') { deleteSelectedMark(); return; }
+  if (action === 'toggle-mark-mirror') { toggleSelectedMarkMirror(); return; }
   if (action === 'toggle-smooth') { toggleNodeSmooth(); return; }
   if (action === 'insert-node') { insertNodeAfterSelected(); return; }
   if (action === 'delete-node') { deleteSelectedNode(); return; }
@@ -95,6 +119,11 @@ function handleMarkPanelClick(evt) {
   if (action === 'toggle-lock') {
     toggleGroupLock(actionEl.dataset.group);
   }
+}
+
+function handleMarkPanelChange(evt) {
+  const select = evt.target.closest('select[data-action="change-mark-group"]');
+  if (select) setSelectedMarkGroup(select.value);
 }
 
 function handleLookPanelClick(evt) {
@@ -116,6 +145,62 @@ function handleLookPanelClick(evt) {
 
   const resetEl = evt.target.closest('[data-action="reset-look"]');
   if (resetEl) resetLookToPreset();
+}
+
+function handleLookPanelInput(evt) {
+  if (evt.target.id === 'customInkPicker') {
+    if (!inkPickerSnapshot) inkPickerSnapshot = designSnapshot();
+    state.ink = evt.target.value;
+    renderMarks({ animate: false });
+    renderSelectionOverlay();
+  }
+}
+
+function handleLookPanelChange(evt) {
+  if (evt.target.id === 'customInkPicker') {
+    const snap = inkPickerSnapshot;
+    inkPickerSnapshot = null;
+    if (snap) pushHistory(snap);
+    state.ink = evt.target.value;
+    renderMarks({ animate: false });
+    renderSelectionOverlay();
+    renderUI();
+    showToast(`<b>墨色已更新</b> <span class="mono">${state.ink.toUpperCase()}</span>`);
+  }
+}
+
+function handleToolOptionsClick(evt) {
+  const capBtn = evt.target.closest('[data-brush-cap]');
+  if (capBtn) {
+    state.brushCap = capBtn.dataset.brushCap;
+    renderToolOptions();
+    return;
+  }
+  const shapeBtn = evt.target.closest('[data-shape-kind]');
+  if (shapeBtn) {
+    state.shapeKind = shapeBtn.dataset.shapeKind;
+    renderToolOptions();
+    return;
+  }
+  const penBtn = evt.target.closest('[data-pen-action]');
+  if (penBtn) {
+    if (penBtn.dataset.penAction === 'finish') finishPenPath();
+    if (penBtn.dataset.penAction === 'cancel') cancelActiveDraft();
+  }
+}
+
+function handleToolOptionsInput(evt) {
+  if (evt.target.dataset.toolOpt === 'brushSize') {
+    state.brushSize = Number(evt.target.value);
+    const val = document.querySelector('#brushSizeVal');
+    if (val) val.textContent = `${state.brushSize}px`;
+  }
+}
+
+function handleToolOptionsChange(evt) {
+  if (evt.target.dataset.toolOpt === 'zone') {
+    state.drawZone = evt.target.value;
+  }
 }
 
 function handleExportPanelChange(evt) {
@@ -144,24 +229,67 @@ function isTypingTarget(target) {
 
 function onGlobalKeyDown(evt) {
   if (isTypingTarget(evt.target)) return;
-  const mod = evt.metaKey || evt.ctrlKey;
-  if (mod && evt.key.toLowerCase() === 'z') {
+  if (evt.code === 'Space') {
     evt.preventDefault();
+    setSpacePanMode(true);
+    return;
+  }
+  const mod = evt.metaKey || evt.ctrlKey;
+  const key = evt.key.toLowerCase();
+
+  if (mod && key === 'z') {
+    evt.preventDefault();
+    cancelActiveDraft();
     if (evt.shiftKey) redo();
     else undo();
     return;
   }
-  if (mod && evt.key.toLowerCase() === 'y') {
+  if (mod && key === 'y') {
     evt.preventDefault();
+    cancelActiveDraft();
     redo();
     return;
   }
-  if (!mod && evt.key.toLowerCase() === 'r') {
+  if (!mod && key === 'v') { evt.preventDefault(); cancelActiveDraft(); setTool('select'); return; }
+  if (!mod && key === 'b') { evt.preventDefault(); cancelActiveDraft(); setTool('brush'); return; }
+  if (!mod && key === 'p') { evt.preventDefault(); cancelActiveDraft(); setTool('pen'); return; }
+  if (!mod && key === 'u') { evt.preventDefault(); cancelActiveDraft(); setTool('shape'); return; }
+  if (!mod && key === 'm') { evt.preventDefault(); toggleMirrorMode(); return; }
+  if (!mod && key === 'r') {
     evt.preventDefault();
+    cancelActiveDraft();
     randomizeMarks();
     return;
   }
+  if (!mod && evt.key === '0') {
+    evt.preventDefault();
+    resetViewport();
+    return;
+  }
+  if (!mod && (evt.key === '+' || evt.key === '=')) {
+    evt.preventDefault();
+    stepZoom(0.2);
+    return;
+  }
+  if (!mod && evt.key === '-') {
+    evt.preventDefault();
+    stepZoom(-0.2);
+    return;
+  }
+  if (evt.key === 'Enter' && state.tool === 'pen' && hasPenDraft()) {
+    evt.preventDefault();
+    finishPenPath();
+    return;
+  }
   if (evt.key === 'Escape') {
+    if (hasPenDraft()) {
+      cancelActiveDraft();
+      return;
+    }
+    if (state.tool !== 'select') {
+      setTool('select');
+      return;
+    }
     if (state.selectedId) {
       state.selectedId = null;
       state.selectedNode = 0;
@@ -171,14 +299,19 @@ function onGlobalKeyDown(evt) {
     return;
   }
   if (evt.key === 'Delete' || evt.key === 'Backspace') {
-    if (state.selectedId) {
+    if (state.tool === 'pen' && hasPenDraft()) {
+      evt.preventDefault();
+      popPenAnchor();
+      return;
+    }
+    if (state.selectedId && state.tool === 'select') {
       evt.preventDefault();
       deleteSelectedMark();
     }
     return;
   }
   const isArrow = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(evt.key);
-  if (isArrow && state.selectedId) {
+  if (isArrow && state.selectedId && state.tool === 'select') {
     evt.preventDefault();
     const step = evt.shiftKey ? 5 : 1;
     const dx = evt.key === 'ArrowLeft' ? -step : evt.key === 'ArrowRight' ? step : 0;
@@ -187,32 +320,82 @@ function onGlobalKeyDown(evt) {
   }
 }
 
+function onGlobalKeyUp(evt) {
+  if (evt.code === 'Space') setSpacePanMode(false);
+}
+
 function attachEvents() {
   els.presetList.addEventListener('click', evt => {
     const card = evt.target.closest('[data-preset]');
     if (!card) return;
+    cancelActiveDraft();
     applyPreset(card.dataset.preset, { record: true, animate: true, notify: true });
+  });
+
+  els.newBlankBtn.addEventListener('click', () => {
+    cancelActiveDraft();
+    clearAllMarks();
   });
 
   els.tabButtons.forEach(btn => {
     btn.addEventListener('click', () => showTab(btn.dataset.tab));
   });
 
+  els.toolButtons.forEach(btn => {
+    btn.addEventListener('click', () => {
+      cancelActiveDraft();
+      setTool(btn.dataset.tool);
+    });
+  });
+
+  els.mirrorToggleBtn.addEventListener('click', () => toggleMirrorMode());
+
+  els.toolOptionsBar.addEventListener('click', handleToolOptionsClick);
+  els.toolOptionsBar.addEventListener('input', handleToolOptionsInput);
+  els.toolOptionsBar.addEventListener('change', handleToolOptionsChange);
+
   els.markPanelContent.addEventListener('click', handleMarkPanelClick);
+  els.markPanelContent.addEventListener('change', handleMarkPanelChange);
   els.lookPanelContent.addEventListener('click', handleLookPanelClick);
+  els.lookPanelContent.addEventListener('input', handleLookPanelInput);
+  els.lookPanelContent.addEventListener('change', handleLookPanelChange);
   els.exportPanelContent.addEventListener('click', handleExportPanelClick);
   els.exportPanelContent.addEventListener('change', handleExportPanelChange);
 
-  els.faceSvg.addEventListener('pointerdown', onCanvasPointerDown);
+  els.artboard.addEventListener('pointerdown', evt => {
+    if (
+      evt.target.closest(
+        '.canvas-toolbar, .canvas-dock, .stage-badge, .tool-dock, .tool-options-bar'
+      )
+    ) {
+      return;
+    }
+    onCanvasPointerDown(evt);
+  });
+  els.artboard.addEventListener('wheel', onCanvasWheel, { passive: false });
   els.faceSvg.addEventListener('dblclick', onCanvasDoubleClick);
 
   els.axisToggleBtn.addEventListener('click', () => {
     state.showAxis = !state.showAxis;
     updateAxisUI();
   });
-  els.undoBtn.addEventListener('click', undo);
-  els.redoBtn.addEventListener('click', redo);
-  els.randomizeBtn.addEventListener('click', () => randomizeMarks());
+  els.undoBtn.addEventListener('click', () => { cancelActiveDraft(); undo(); });
+  els.redoBtn.addEventListener('click', () => { cancelActiveDraft(); redo(); });
+  els.zoomOutBtn.addEventListener('click', () => stepZoom(-0.2));
+  els.zoomInBtn.addEventListener('click', () => stepZoom(0.2));
+  els.zoomResetBtn.addEventListener('click', resetViewport);
+
+  els.bgButtons.forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.canvasBg = btn.dataset.canvasBg;
+      updateCanvasBgUI();
+    });
+  });
+
+  els.randomizeBtn.addEventListener('click', () => {
+    cancelActiveDraft();
+    randomizeMarks();
+  });
   els.copySvgBtn.addEventListener('click', () => copySVG());
   els.exportSvgBtn.addEventListener('click', () => downloadSVG());
 
@@ -220,7 +403,7 @@ function attachEvents() {
     state.constrained = evt.target.checked;
     renderConstraintChips();
   });
-  els.seedApplyBtn.addEventListener('click', applySeedFromInput);
+  els.seedApplyBtn.addEventListener('click', () => { cancelActiveDraft(); applySeedFromInput(); });
   els.seedShuffleBtn.addEventListener('click', () => {
     const seed = makeRandomSeed();
     els.seedInput.value = seed;
@@ -234,6 +417,7 @@ function attachEvents() {
   els.seedInput.addEventListener('keydown', evt => {
     if (evt.key === 'Enter') {
       evt.preventDefault();
+      cancelActiveDraft();
       applySeedFromInput();
     }
   });
@@ -241,12 +425,14 @@ function attachEvents() {
     const ok = await setClipboard(state.seed);
     showToast(
       ok
-        ? `<b>种子已复制</b> <span class="mono">SEED ${escapeHTML(state.seed.toUpperCase())}</span>`
-        : '<b>复制失败</b> <span class="mono">请手动选择种子文本</span>'
+        ? `<b>种子已复制</b> <span class="mono">#${escapeHTML(state.seed.toUpperCase())}</span>`
+        : '<b>复制失败</b> <span class="mono">请手动复制种子</span>'
     );
   });
 
   window.addEventListener('keydown', onGlobalKeyDown);
+  window.addEventListener('keyup', onGlobalKeyUp);
+  window.addEventListener('blur', () => setSpacePanMode(false));
 }
 
 function init() {
@@ -263,12 +449,13 @@ function init() {
   state.ink = palette.ink;
   state.seed = preset.seed;
   state.constrained = true;
+  state.mirrorMode = true;
   state.marks = buildGeneratedMarks({
     seed: preset.seed,
     constrained: true,
     motif: preset.motif,
     preserveLocks: false
-  });
+  }).map(m => ({ ...m, mirrored: true }));
 
   renderStaticFace();
   renderMarks({ animate: true });
@@ -287,6 +474,9 @@ window.TigerMark = {
   get state() { return state; },
   get history() { return history; },
   applyPreset,
+  clearAllMarks,
+  setTool,
+  toggleMirrorMode,
   randomizeMarks,
   generateWithSeed: seed =>
     regenerateMarksWithSeed(normalizeSeed(seed), { preserveLocks: true, animate: false }),
