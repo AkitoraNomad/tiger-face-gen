@@ -28,6 +28,7 @@ export const state = {
   showAxis: true,
   exportScope: 'full',
   exportBackground: false,
+  importMode: 'replace', // 'replace' | 'append'
   activeTab: 'mark',
   canvasBg: 'light',
   baseOpacity: 0.72,
@@ -44,6 +45,8 @@ export function bindDomElements() {
   Object.assign(els, {
     presetList: $('#presetList'),
     newBlankBtn: $('#newBlankBtn'),
+    importSvgBtn: $('#importSvgBtn'),
+    svgFileInput: $('#svgFileInput'),
     seedInput: $('#seedInput'),
     seedHint: $('#seedHint'),
     seedApplyBtn: $('#seedApplyBtn'),

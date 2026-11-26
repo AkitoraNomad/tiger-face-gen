@@ -4,7 +4,7 @@
 
 import { EYE_TONES, GROUPS, GROUP_MAP, MOTIFS, PALETTES, PRESETS } from './config.js';
 import { $$, clamp, escapeHTML, pad2, round } from './utils.js';
-import { buildPath } from './geometry.js';
+import { buildPath, markBounds } from './geometry.js';
 import {
   currentInkName,
   els,
@@ -131,6 +131,12 @@ function overlaySide(mark, mirror) {
   const hitMarkup = [];
   const visualMarkup = [];
   const handleMarkup = [];
+  const invZoom = 1 / Math.max(0.65, state.zoom);
+  const dotR = round(3.9 * invZoom, 2);
+  const selDotR = round(5.2 * invZoom, 2);
+  const nodeHitR = round(18 * invZoom, 2);
+  const handleDotR = round(3.8 * invZoom, 2);
+  const handleHitR = round(16 * invZoom, 2);
 
   visualMarkup.push(
     `<path class="mark-selected-fill" data-mark-id="${mark.id}" data-side="${side}" d="${d}"/>`
@@ -142,10 +148,10 @@ function overlaySide(mark, mirror) {
     const n = mark.nodes[i];
     const selected = i === selectedNodeIndex;
     visualMarkup.push(
-      `<circle class="node-dot${selected ? ' selected' : ''}${n.smooth === false ? ' corner' : ''}" cx="${round(n.x)}" cy="${round(n.y)}" r="${selected ? 5.2 : 3.9}"/>`
+      `<circle class="node-dot${selected ? ' selected' : ''}${n.smooth === false ? ' corner' : ''}" cx="${round(n.x)}" cy="${round(n.y)}" r="${selected ? selDotR : dotR}"/>`
     );
     hitMarkup.push(
-      `<circle class="node-hit" data-mark-id="${mark.id}" data-node="${i}" data-side="${side}" cx="${round(n.x)}" cy="${round(n.y)}" r="18"${selected ? ' data-selected="1"' : ''}><title>节点 ${pad2(i + 1)}</title></circle>`
+      `<circle class="node-hit" data-mark-id="${mark.id}" data-node="${i}" data-side="${side}" cx="${round(n.x)}" cy="${round(n.y)}" r="${nodeHitR}"${selected ? ' data-selected="1"' : ''}><title>节点 ${pad2(i + 1)}</title></circle>`
     );
   }
 
@@ -160,10 +166,10 @@ function overlaySide(mark, mirror) {
         `<line class="node-handle-line" x1="${round(node.x)}" y1="${round(node.y)}" x2="${round(hIn.x)}" y2="${round(hIn.y)}"/>`
       );
       handleMarkup.push(
-        `<circle class="handle-dot" cx="${round(hIn.x)}" cy="${round(hIn.y)}" r="3.8"/>`
+        `<circle class="handle-dot" cx="${round(hIn.x)}" cy="${round(hIn.y)}" r="${handleDotR}"/>`
       );
       hitMarkup.push(
-        `<circle class="handle-hit" data-mark-id="${mark.id}" data-node="${selectedNodeIndex}" data-handle="in" data-side="${side}" cx="${round(hIn.x)}" cy="${round(hIn.y)}" r="16"><title>入切线</title></circle>`
+        `<circle class="handle-hit" data-mark-id="${mark.id}" data-node="${selectedNodeIndex}" data-handle="in" data-side="${side}" cx="${round(hIn.x)}" cy="${round(hIn.y)}" r="${handleHitR}"><title>入切线</title></circle>`
       );
     }
     if (outLen > 0.8) {
@@ -171,15 +177,45 @@ function overlaySide(mark, mirror) {
         `<line class="node-handle-line" x1="${round(node.x)}" y1="${round(node.y)}" x2="${round(hOut.x)}" y2="${round(hOut.y)}"/>`
       );
       handleMarkup.push(
-        `<circle class="handle-dot" cx="${round(hOut.x)}" cy="${round(hOut.y)}" r="3.8"/>`
+        `<circle class="handle-dot" cx="${round(hOut.x)}" cy="${round(hOut.y)}" r="${handleDotR}"/>`
       );
       hitMarkup.push(
-        `<circle class="handle-hit" data-mark-id="${mark.id}" data-node="${selectedNodeIndex}" data-handle="out" data-side="${side}" cx="${round(hOut.x)}" cy="${round(hOut.y)}" r="16"><title>出切线</title></circle>`
+        `<circle class="handle-hit" data-mark-id="${mark.id}" data-node="${selectedNodeIndex}" data-handle="out" data-side="${side}" cx="${round(hOut.x)}" cy="${round(hOut.y)}" r="${handleHitR}"><title>出切线</title></circle>`
       );
     }
   }
 
-  const content = `${visualMarkup.join('')}${handleMarkup.join('')}${hitMarkup.join('')}`;
+  const bounds = markBounds(mark.nodes);
+  const pad = 12 * invZoom;
+  const bx0 = bounds.minX - pad;
+  const by0 = bounds.minY - pad;
+  const bx1 = bounds.maxX + pad;
+  const by1 = bounds.maxY + pad;
+  const bw = bx1 - bx0;
+  const bh = by1 - by0;
+  const rotY = by0 - 22 * invZoom;
+  const gizmoScale = round(invZoom, 4);
+
+  const transformMarkup = `
+    <rect class="transform-box" x="${round(bx0)}" y="${round(by0)}" width="${round(bw)}" height="${round(bh)}" rx="${round(3 * invZoom, 2)}"/>
+    <line class="transform-stem" x1="${round(bounds.cx)}" y1="${round(by0)}" x2="${round(bounds.cx)}" y2="${round(rotY + 10 * invZoom)}"/>
+    <g class="transform-pivot" transform="translate(${round(bounds.cx)} ${round(bounds.cy)}) scale(${gizmoScale})">
+      <line x1="-3.5" y1="0" x2="3.5" y2="0"/>
+      <line x1="0" y1="-3.5" x2="0" y2="3.5"/>
+    </g>
+    <g class="transform-btn transform-rotate-btn" data-mark-id="${mark.id}" data-side="${side}" data-transform="rotate" transform="translate(${round(bounds.cx)} ${round(rotY)}) scale(${gizmoScale})">
+      <circle class="transform-btn-hit" cx="0" cy="0" r="17"><title>拖拽旋转面纹（按住 Shift 15° 吸附）</title></circle>
+      <circle class="transform-btn-bg" cx="0" cy="0" r="10.5"/>
+      <path class="transform-btn-icon" d="M3.9 -1.5A4.2 4.2 0 1 0 3.3 2.7M3.9 -4.5v3.2H.7"/>
+    </g>
+    <g class="transform-btn transform-scale-btn" data-mark-id="${mark.id}" data-side="${side}" data-transform="scale" transform="translate(${round(bx1)} ${round(by1)}) scale(${gizmoScale})">
+      <circle class="transform-btn-hit" cx="0" cy="0" r="17"><title>拖拽缩放面纹（按住 Alt 自由宽高缩放）</title></circle>
+      <circle class="transform-btn-bg" cx="0" cy="0" r="10.5"/>
+      <path class="transform-btn-icon" d="M-3.8 -3.8L3.8 3.8M-3.8 -.4v-3.4h3.4M3.8 .4v3.4H.4"/>
+    </g>
+  `;
+
+  const content = `${visualMarkup.join('')}${handleMarkup.join('')}${hitMarkup.join('')}${transformMarkup}`;
   return mirror
     ? `<g transform="translate(640 0) scale(-1 1)">${content}</g>`
     : `<g>${content}</g>`;
@@ -363,15 +399,23 @@ export function updateHistoryUI() {
 }
 
 export function updateViewportTransform() {
-  if (els.canvasViewport) {
-    els.canvasViewport.style.transform = `translate(${round(state.panX, 1)}px, ${round(state.panY, 1)}px) scale(${round(state.zoom, 3)})`;
+  const z = clamp(state.zoom, 0.5, 10);
+  if (els.faceSvg) {
+    const vw = 640 / z;
+    const vh = 800 / z;
+    const vx = 320 - vw * 0.5 - state.panX;
+    const vy = 400 - vh * 0.5 - state.panY;
+    els.faceSvg.setAttribute(
+      'viewBox',
+      `${round(vx, 3)} ${round(vy, 3)} ${round(vw, 3)} ${round(vh, 3)}`
+    );
   }
   if (els.zoomResetBtn) {
-    els.zoomResetBtn.textContent = `${Math.round(state.zoom * 100)}%`;
+    els.zoomResetBtn.textContent = `${Math.round(z * 100)}%`;
   }
   if (els.resetViewBtn) {
     const dirty =
-      Math.abs(state.zoom - 1) > 0.01 ||
+      Math.abs(z - 1) > 0.01 ||
       Math.abs(state.panX) > 0.5 ||
       Math.abs(state.panY) > 0.5;
     els.resetViewBtn.classList.toggle('is-dirty', dirty);
@@ -485,7 +529,7 @@ function selectionPanelHTML(mark) {
         <button type="button" class="mini-action" data-action="insert-node" title="在当前节点后插入节点"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>加点</button>
         <button type="button" class="mini-action danger" data-action="delete-node" ${nodeCount <= 3 ? 'disabled' : ''} title="删除当前节点"><svg class="i" aria-hidden="true"><use href="#i-minus"/></svg>删点</button>
       </div>
-      <p class="hint-text">拖拽选中面纹可整体移动；<b>Alt</b> 拖手柄断开切线；双击边缘加点。</p>
+      <p class="hint-text">拖拽面纹可移动；上方 <b>旋转</b> / 右下 <b>缩放</b> 按钮可变换（Shift 15° 吸附 · Alt 自由缩放）；双击边缘加点。</p>
     </div>
   `;
 }
@@ -501,7 +545,7 @@ export function renderMarkPanel() {
         <div class="shortcut-item"><span>画笔 / 钢笔</span><kbd>B / P</kbd></div>
         <div class="shortcut-item"><span>形状 / 镜像</span><kbd>U / M</kbd></div>
         <div class="shortcut-item"><span>随机生成</span><kbd>R</kbd></div>
-        <div class="shortcut-item"><span>平移 / 重置</span><kbd>Space / 0</kbd></div>
+        <div class="shortcut-item"><span>平移 / 重置</span><kbd>Ctrl / 0</kbd></div>
         <div class="shortcut-item"><span>撤销 / 删除</span><kbd>^Z / Del</kbd></div>
       </div>
     </div>`;
@@ -611,42 +655,60 @@ export function renderExportPanel() {
   const symLabel = hasAsymmetric ? '混合' : '2×';
 
   els.exportPanelContent.innerHTML = `
-    <div class="stats-grid">
-      <div class="stat-cell"><b>${counts.strokes}</b><span>总笔数</span></div>
-      <div class="stat-cell"><b>${counts.zones}</b><span>可见部位</span></div>
-      <div class="stat-cell"><b>${symLabel}</b><span>对称模式</span></div>
-    </div>
-
-    <div class="field-head">
-      <span>导出范围</span>
-      <span class="val">${state.exportScope === 'full' ? '完整画作' : '仅面纹路径'}</span>
-    </div>
-    <div class="segment" role="radiogroup" aria-label="导出内容">
-      <label><input type="radio" name="exportScope" value="full" ${state.exportScope === 'full' ? 'checked' : ''}/><span><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg>完整画作</span></label>
-      <label><input type="radio" name="exportScope" value="marks" ${state.exportScope === 'marks' ? 'checked' : ''}/><span><svg class="i" aria-hidden="true"><use href="#i-curve"/></svg>仅面纹</span></label>
-    </div>
-
-    <label class="switch-row" for="exportBgToggle" style="margin-bottom:12px">
-      <div class="switch-copy">
-        <b>包含画布底色</b>
-        <small>关闭则导出透明背景</small>
+    <div class="inspector-section" style="margin-top:0;padding-top:0;border-top:0">
+      <div class="inspector-heading">
+        <h3>导入 SVG</h3>
+        <span class="side-note">${state.importMode === 'replace' ? '替换当前' : '叠加保留'}</span>
       </div>
-      <span class="switch"><input type="checkbox" id="exportBgToggle" ${state.exportBackground ? 'checked' : ''}/><span class="track"></span></span>
-    </label>
-
-    <div class="export-meta">
-      <div><span>当前预设</span><b>${preset.name} (${preset.en})</b></div>
-      <div><span>生成种子</span><b>#${escapeHTML(state.seed.toUpperCase())}</b></div>
-      <div><span>镜面模式</span><b>${state.mirrorMode ? '开启' : '关闭'}</b></div>
-      <div><span>输出尺寸</span><b>1080 × 1350 · SVG</b></div>
+      <div class="segment" role="radiogroup" aria-label="导入模式">
+        <label><input type="radio" name="importMode" value="replace" ${state.importMode === 'replace' ? 'checked' : ''}/><span>替换当前面纹</span></label>
+        <label><input type="radio" name="importMode" value="append" ${state.importMode === 'append' ? 'checked' : ''}/><span>叠加保留现有</span></label>
+      </div>
+      <button type="button" class="import-dropzone" data-import-trigger="file" style="width:100%">
+        <svg class="i" aria-hidden="true"><use href="#i-upload"/></svg>
+        <b>点击选择或拖放 .svg 文件</b>
+        <small>支持本工坊导出文件与外部矢量路径</small>
+      </button>
     </div>
 
-    <div class="export-buttons">
-      <button type="button" class="btn btn-ghost" data-export="copy"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>复制代码</button>
-      <button type="button" class="btn btn-primary" data-export="download"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg>下载 SVG</button>
-    </div>
+    <div class="inspector-section">
+      <div class="inspector-heading">
+        <h3>导出 SVG</h3>
+        <span class="side-note">${state.exportScope === 'full' ? '完整画作' : '仅面纹'}</span>
+      </div>
+      <div class="stats-grid">
+        <div class="stat-cell"><b>${counts.strokes}</b><span>总笔数</span></div>
+        <div class="stat-cell"><b>${counts.zones}</b><span>可见部位</span></div>
+        <div class="stat-cell"><b>${symLabel}</b><span>对称模式</span></div>
+      </div>
 
-    <p class="hint-text">完整模式会自动内嵌底图与前景遮罩，下载后可离线独立打开；仅面纹模式保留纯贝塞尔路径与轮廓裁剪。</p>
+      <div class="segment" role="radiogroup" aria-label="导出内容">
+        <label><input type="radio" name="exportScope" value="full" ${state.exportScope === 'full' ? 'checked' : ''}/><span><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg>完整画作</span></label>
+        <label><input type="radio" name="exportScope" value="marks" ${state.exportScope === 'marks' ? 'checked' : ''}/><span><svg class="i" aria-hidden="true"><use href="#i-curve"/></svg>仅面纹</span></label>
+      </div>
+
+      <label class="switch-row" for="exportBgToggle" style="margin-bottom:12px">
+        <div class="switch-copy">
+          <b>包含画布底色</b>
+          <small>关闭则导出透明背景</small>
+        </div>
+        <span class="switch"><input type="checkbox" id="exportBgToggle" ${state.exportBackground ? 'checked' : ''}/><span class="track"></span></span>
+      </label>
+
+      <div class="export-meta">
+        <div><span>当前预设</span><b>${preset.name} (${preset.en})</b></div>
+        <div><span>生成种子</span><b>#${escapeHTML(state.seed.toUpperCase())}</b></div>
+        <div><span>镜面模式</span><b>${state.mirrorMode ? '开启' : '关闭'}</b></div>
+        <div><span>输出尺寸</span><b>1080 × 1350 · SVG</b></div>
+      </div>
+
+      <div class="export-buttons">
+        <button type="button" class="btn btn-ghost" data-export="copy"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>复制代码</button>
+        <button type="button" class="btn btn-primary" data-export="download"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg>下载 SVG</button>
+      </div>
+
+      <p class="hint-text">完整模式会自动内嵌底图与前景遮罩，下载后可离线独立打开；仅面纹模式保留纯贝塞尔路径与轮廓裁剪。</p>
+    </div>
   `;
 }
 

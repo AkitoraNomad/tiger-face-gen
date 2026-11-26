@@ -43,6 +43,7 @@ import {
   deleteSelectedMark,
   deleteSelectedNode,
   duplicateSelectedMark,
+  importSvgText,
   insertNodeAfterSelected,
   pushHistory,
   randomizeMarks,
@@ -73,10 +74,11 @@ import {
   onCanvasWheel,
   popPenAnchor,
   resetViewport,
-  setSpacePanMode,
+  setPanMode,
   stepZoom
 } from './editor.js';
 import { buildExportSVG, copySVG, downloadSVG, exportFileName } from './exporter.js';
+import { readSvgFile } from './importer.js';
 
 let inkPickerSnapshot = null;
 
@@ -209,10 +211,29 @@ function handleToolOptionsChange(evt) {
   }
 }
 
+async function handleSvgFile(file) {
+  if (!file) return;
+  if (!/\.svg$/i.test(file.name) && file.type !== 'image/svg+xml') {
+    showToast('<b>请选择 .svg 格式文件</b>');
+    return;
+  }
+  try {
+    cancelActiveDraft();
+    const text = await readSvgFile(file);
+    importSvgText(text, { mode: state.importMode, fileName: file.name });
+  } catch (err) {
+    console.error(err);
+    showToast('<b>读取 SVG 文件失败</b>');
+  }
+}
+
 function handleExportPanelChange(evt) {
   const target = evt.target;
   if (target.name === 'exportScope') {
     state.exportScope = target.value;
+    renderExportPanel();
+  } else if (target.name === 'importMode') {
+    state.importMode = target.value;
     renderExportPanel();
   } else if (target.id === 'exportBgToggle') {
     state.exportBackground = target.checked;
@@ -221,6 +242,11 @@ function handleExportPanelChange(evt) {
 }
 
 function handleExportPanelClick(evt) {
+  const importTrigger = evt.target.closest('[data-import-trigger]');
+  if (importTrigger) {
+    els.svgFileInput.click();
+    return;
+  }
   const btn = evt.target.closest('[data-export]');
   if (!btn) return;
   if (btn.dataset.export === 'copy') copySVG();
@@ -235,9 +261,8 @@ function isTypingTarget(target) {
 
 function onGlobalKeyDown(evt) {
   if (isTypingTarget(evt.target)) return;
-  if (evt.code === 'Space') {
-    evt.preventDefault();
-    setSpacePanMode(true);
+  if (evt.key === 'Control') {
+    setPanMode(true);
     return;
   }
   const mod = evt.metaKey || evt.ctrlKey;
@@ -319,7 +344,7 @@ function onGlobalKeyDown(evt) {
   const isArrow = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(evt.key);
   if (isArrow && state.selectedId && state.tool === 'select') {
     evt.preventDefault();
-    const step = evt.shiftKey ? 5 : 1;
+    const step = evt.shiftKey ? 5 : state.zoom >= 4 ? 0.25 : 1;
     const dx = evt.key === 'ArrowLeft' ? -step : evt.key === 'ArrowRight' ? step : 0;
     const dy = evt.key === 'ArrowUp' ? -step : evt.key === 'ArrowDown' ? step : 0;
     nudgeSelectedNode(dx, dy);
@@ -327,7 +352,7 @@ function onGlobalKeyDown(evt) {
 }
 
 function onGlobalKeyUp(evt) {
-  if (evt.code === 'Space') setSpacePanMode(false);
+  if (evt.key === 'Control') setPanMode(false);
 }
 
 function attachEvents() {
@@ -342,6 +367,35 @@ function attachEvents() {
     cancelActiveDraft();
     clearAllMarks();
   });
+
+  els.importSvgBtn.addEventListener('click', () => {
+    els.svgFileInput.click();
+  });
+
+  els.svgFileInput.addEventListener('change', evt => {
+    const file = evt.target.files?.[0];
+    evt.target.value = '';
+    if (file) handleSvgFile(file);
+  });
+
+  // Drag-and-drop SVG files onto canvas artboard or right import dropzone
+  const bindSvgDrop = target => {
+    target.addEventListener('dragover', evt => {
+      evt.preventDefault();
+      target.classList.add('is-dragover');
+    });
+    target.addEventListener('dragleave', evt => {
+      if (!target.contains(evt.relatedTarget)) target.classList.remove('is-dragover');
+    });
+    target.addEventListener('drop', evt => {
+      evt.preventDefault();
+      target.classList.remove('is-dragover');
+      const file = evt.dataTransfer?.files?.[0];
+      if (file) handleSvgFile(file);
+    });
+  };
+  bindSvgDrop(els.artboard);
+  bindSvgDrop(els.exportPanelContent);
 
   els.tabButtons.forEach(btn => {
     btn.addEventListener('click', () => showTab(btn.dataset.tab));
@@ -439,7 +493,7 @@ function attachEvents() {
 
   window.addEventListener('keydown', onGlobalKeyDown);
   window.addEventListener('keyup', onGlobalKeyUp);
-  window.addEventListener('blur', () => setSpacePanMode(false));
+  window.addEventListener('blur', () => setPanMode(false));
 }
 
 function init() {
@@ -490,6 +544,7 @@ window.TigerMark = {
   selectMark: selectMarkById,
   getSelectedMark,
   getSelectedNode,
+  importSvgText,
   buildExportSVG,
   exportFileName
 };

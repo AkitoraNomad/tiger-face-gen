@@ -24,6 +24,9 @@
     <symbol id="i-download" viewBox="0 0 24 24">
       <path d="M12 3.5v11.4M7.4 10.5 12 15l4.6-4.5M4.5 16.3v2.1a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2.1"/>
     </symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24">
+      <path d="M12 15.2V3.8M7.4 8.2 12 3.8l4.6 4.4M4.5 16.3v2.1a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2.1"/>
+    </symbol>
     <symbol id="i-copy" viewBox="0 0 24 24">
       <rect x="8.5" y="8.5" width="11" height="11" rx="2.2"/>
       <path d="M15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/>
@@ -156,6 +159,10 @@
         <svg class="i" aria-hidden="true"><use href="#i-file-plus"/></svg>
         <span>新建空白</span>
       </button>
+      <button class="btn btn-ghost" id="importSvgBtn" title="从本地导入 SVG 矢量文件（支持拖放到画布）">
+        <svg class="i" aria-hidden="true"><use href="#i-upload"/></svg>
+        <span>导入 SVG</span>
+      </button>
       <button class="btn btn-ghost" id="copySvgBtn" title="复制当前 SVG 代码到剪贴板">
         <svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>
         <span>复制 SVG</span>
@@ -164,6 +171,7 @@
         <svg class="i" aria-hidden="true"><use href="#i-download"/></svg>
         <span>导出 SVG</span>
       </button>
+      <input type="file" id="svgFileInput" accept=".svg,image/svg+xml" hidden />
     </div>
   </header>
 
@@ -285,11 +293,9 @@
           <span id="stageSpecimenSub">眉心菱纹 · 长颊弧刃</span>
         </div>
 
-        <!-- Zoomable & Pannable Viewport -->
+        <!-- Zoomable & Pannable Native SVG Viewport -->
         <div class="canvas-viewport" id="canvasViewport">
-          <div class="sym-guide visible" id="symGuide" aria-hidden="true"></div>
-          <svg class="face-svg" id="faceSvg" viewBox="0 0 640 800" role="img" aria-labelledby="faceTitle faceDesc" preserveAspectRatio="xMidYMid meet">
-            <title id="faceTitle">虎兽人正面面纹设计</title>
+          <svg class="face-svg" id="faceSvg" viewBox="0 0 640 800" role="img" aria-label="虎兽人正面面纹设计" aria-describedby="faceDesc" preserveAspectRatio="xMidYMid meet">
             <desc id="faceDesc">支持镜面对称与自由绘制的虎兽人面纹，可交互编辑并导出 SVG。</desc>
             <defs id="svgDefs"></defs>
             <g id="underLayer"></g>
@@ -297,6 +303,7 @@
               <g id="markLayer" class="marks-clip"></g>
             </g>
             <g id="overLayer"></g>
+            <line id="symGuide" class="sym-guide visible" x1="320" y1="36" x2="320" y2="764" vector-effect="non-scaling-stroke" aria-hidden="true"/>
             <g id="draftLayer"></g>
             <g id="interactionLayer"></g>
           </svg>
@@ -331,7 +338,7 @@
           </button>
           <button class="tab" id="tabBtn-export" role="tab" aria-selected="false" aria-controls="panel-export" data-tab="export">
             <svg class="i" aria-hidden="true"><use href="#i-download"/></svg>
-            <span>导出设置</span>
+            <span>导入 / 导出</span>
           </button>
         </div>
         <div class="tab-panels">

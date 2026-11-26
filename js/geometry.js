@@ -424,8 +424,8 @@ export function inferZoneFromNodes(nodes) {
   const cx = sx / nodes.length;
   const cy = sy / nodes.length;
   const distMid = Math.abs(cx - 320);
-  if (cy < 326 && distMid < 78) return 'forehead';
-  if (cy < 392 && distMid >= 78) return 'brow';
+  if (cy < 326 && distMid < 82) return 'forehead';
+  if (cy < 392 && distMid >= 82) return 'brow';
   if (cy >= 435 && cy <= 515 && distMid < 104) return 'muzzle';
   if (cy > 508) return 'jaw';
   return 'cheek';
@@ -476,6 +476,43 @@ export function closestPointOnMark(mark, pt) {
   }
   best.distance = Math.sqrt(best.distance);
   return best;
+}
+
+/* Tight visual bounding box of a closed cubic-Bézier mark (sampling curves). */
+export function markBounds(nodes) {
+  if (!nodes || !nodes.length) {
+    return { minX: 320, minY: 400, maxX: 320, maxY: 400, cx: 320, cy: 400, width: 0, height: 0 };
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const n = nodes.length;
+  for (let i = 0; i < n; i++) {
+    const a = nodes[i];
+    const b = nodes[(i + 1) % n];
+    const p0 = { x: a.x, y: a.y };
+    const p1 = { x: a.x + (a.hOut?.x || 0), y: a.y + (a.hOut?.y || 0) };
+    const p2 = { x: b.x + (b.hIn?.x || 0), y: b.y + (b.hIn?.y || 0) };
+    const p3 = { x: b.x, y: b.y };
+    for (let s = 0; s <= 10; s++) {
+      const p = cubicPoint(p0, p1, p2, p3, s / 10);
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+  }
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    cx: (minX + maxX) * 0.5,
+    cy: (minY + maxY) * 0.5,
+    width: maxX - minX,
+    height: maxY - minY
+  };
 }
 
 export function bestHandleNodeIndex(mark) {

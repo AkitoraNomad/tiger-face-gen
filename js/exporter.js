@@ -21,6 +21,7 @@ export function buildExportSVG(layerUrls = getLayerUrlsSync(state.paletteId, sta
   clone.setAttribute('version', '1.1');
   clone.setAttribute('width', '1080');
   clone.setAttribute('height', '1350');
+  clone.setAttribute('viewBox', '0 0 640 800');
   clone.removeAttribute('class');
   clone.removeAttribute('style');
   clone.setAttribute('preserveAspectRatio', 'xMidYMid meet');
@@ -29,14 +30,23 @@ export function buildExportSVG(layerUrls = getLayerUrlsSync(state.paletteId, sta
   if (interaction) interaction.remove();
   const draft = clone.querySelector('#draftLayer');
   if (draft) draft.remove();
+  const symGuide = clone.querySelector('#symGuide');
+  if (symGuide) symGuide.remove();
+
+  const titleText =
+    state.exportScope === 'marks' ? '虎兽人面纹 · 仅纹路矢量' : '虎兽人正面面纹设计';
+  let title = clone.querySelector('title');
+  if (!title) {
+    title = document.createElementNS(SVG_NS, 'title');
+    clone.insertBefore(title, clone.firstChild);
+  }
+  title.textContent = titleText;
 
   if (state.exportScope === 'marks') {
     const under = clone.querySelector('#underLayer');
     const over = clone.querySelector('#overLayer');
     if (under) under.remove();
     if (over) over.remove();
-    const title = clone.querySelector('title');
-    if (title) title.textContent = '虎兽人面纹 · 仅纹路矢量';
     const desc = clone.querySelector('desc');
     if (desc) desc.textContent = `种子 ${state.seed} · 双侧对称贝塞尔面纹 · Tiger Mark Studio`;
   } else {
@@ -96,14 +106,22 @@ export function buildExportSVG(layerUrls = getLayerUrlsSync(state.paletteId, sta
   return `<?xml version="1.0" encoding="UTF-8"?>\n${source}`;
 }
 
-export function exportFileName() {
+function formatTimestamp(date = new Date()) {
+  const pad = n => String(n).padStart(2, '0');
+  return (
+    `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}` +
+    `-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
+  );
+}
+
+export function exportFileName(date = new Date()) {
   const name = getPreset().id;
   const seed =
     state.seed
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '') || 'seed';
-  return `tigermark-${name}-${seed}-${state.exportScope}.svg`;
+  return `tigermark-${name}-${seed}-${state.exportScope}-${formatTimestamp(date)}.svg`;
 }
 
 export async function copySVG() {
@@ -129,16 +147,17 @@ export async function downloadSVG() {
         ? await ensureLayerUrls(state.paletteId, state.eyeTone)
         : undefined;
     const source = buildExportSVG(urls);
+    const filename = exportFileName();
     const blob = new Blob([source], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = exportFileName();
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1200);
-    showToast(`<b>SVG 已导出</b> <span class="mono">${escapeHTML(exportFileName())}</span>`);
+    showToast(`<b>SVG 已导出</b> <span class="mono">${escapeHTML(filename)}</span>`);
   } catch (err) {
     console.error(err);
     showToast('<b>导出失败</b> <span class="mono">请检查浏览器下载权限</span>');

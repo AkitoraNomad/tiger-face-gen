@@ -15,6 +15,7 @@ import {
   buildShapeNodes,
   closestPointOnMark,
   copyNode,
+  markBounds,
   nearestNodeIndex,
   splitNodeSegment
 } from './geometry.js';
@@ -49,22 +50,42 @@ let panState = null;
 let brushDraft = null;
 let shapeDraft = null;
 let penDraft = null; // { nodes: [...], pulling: boolean, cursor: {x,y} }
-let spaceHeld = false;
+let panModeHeld = false;
 let nudgeHistoryAt = 0;
 
-export function setSpacePanMode(active) {
-  spaceHeld = active;
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 10;
+const PAN_LIMIT_X = 360;
+const PAN_LIMIT_Y = 440;
+
+export function setPanMode(active) {
+  panModeHeld = active;
   if (els.artboard) els.artboard.classList.toggle('is-panning', active);
 }
 
-export function setZoom(nextZoom) {
-  state.zoom = clamp(nextZoom, 0.65, 3.2);
-  if (Math.abs(state.zoom - 1) < 0.03) state.zoom = 1;
-  updateViewportTransform();
+function syncZoomOverlays() {
+  if (state.selectedId && state.tool === 'select') renderSelectionOverlay();
+  if (penDraft && penDraft.nodes.length) renderPenDraft();
 }
 
-export function stepZoom(delta) {
-  setZoom(round(state.zoom + delta, 2));
+export function setZoom(nextZoom, anchorSvg = null) {
+  const prevZoom = state.zoom;
+  let clamped = clamp(nextZoom, MIN_ZOOM, MAX_ZOOM);
+  if (Math.abs(clamped - 1) < 0.03 && !anchorSvg) clamped = 1;
+  if (anchorSvg && Math.abs(clamped - prevZoom) > 1e-4) {
+    const ratio = prevZoom / clamped;
+    state.panX = clamp(320 - anchorSvg.x + (anchorSvg.x - 320 + state.panX) * ratio, -PAN_LIMIT_X, PAN_LIMIT_X);
+    state.panY = clamp(400 - anchorSvg.y + (anchorSvg.y - 400 + state.panY) * ratio, -PAN_LIMIT_Y, PAN_LIMIT_Y);
+  }
+  state.zoom = clamped;
+  updateViewportTransform();
+  syncZoomOverlays();
+}
+
+export function stepZoom(direction) {
+  const factor = direction > 0 ? 1.25 : 1 / 1.25;
+  const next = round(state.zoom * factor, 3);
+  setZoom(Math.abs(next - 1) < 0.06 ? 1 : next);
 }
 
 export function resetViewport({ notify = false } = {}) {
@@ -72,13 +93,15 @@ export function resetViewport({ notify = false } = {}) {
   state.panX = 0;
   state.panY = 0;
   updateViewportTransform();
+  syncZoomOverlays();
   if (notify) showToast('<b>已恢复默认视图</b> <span class="mono">100% · 居中</span>');
 }
 
 export function onCanvasWheel(evt) {
   evt.preventDefault();
-  const factor = evt.deltaY < 0 ? 1.12 : 1 / 1.12;
-  setZoom(state.zoom * factor);
+  const anchor = rawSvgPointFromEvent(evt);
+  const factor = evt.deltaY < 0 ? 1.15 : 1 / 1.15;
+  setZoom(state.zoom * factor, anchor);
 }
 
 export function hasPenDraft() {
@@ -135,11 +158,16 @@ export function finishPenPath() {
   return true;
 }
 
-function svgPointFromEvent(evt) {
+function rawSvgPointFromEvent(evt) {
   const ctm = els.faceSvg.getScreenCTM();
-  if (!ctm) return { x: 0, y: 0 };
+  if (!ctm) return { x: 320, y: 400 };
   const matrix = ctm.inverse();
   const pt = new DOMPoint(evt.clientX, evt.clientY).matrixTransform(matrix);
+  return { x: pt.x, y: pt.y };
+}
+
+function svgPointFromEvent(evt) {
+  const pt = rawSvgPointFromEvent(evt);
   return { x: clamp(pt.x, 2, 638), y: clamp(pt.y, 4, 796) };
 }
 
@@ -160,11 +188,14 @@ function closestByClass(target, className) {
 /* ---------------- Pan ---------------- */
 function startPanDrag(evt) {
   evt.preventDefault();
+  const ctm = els.faceSvg.getScreenCTM();
+  const pxPerSvg = ctm ? Math.hypot(ctm.a, ctm.b) || 1 : 1;
   panState = {
     startX: evt.clientX,
     startY: evt.clientY,
     originPanX: state.panX,
-    originPanY: state.panY
+    originPanY: state.panY,
+    pxPerSvg
   };
   window.addEventListener('pointermove', onPanMove);
   window.addEventListener('pointerup', onPanUp, { once: true });
@@ -173,8 +204,10 @@ function startPanDrag(evt) {
 
 function onPanMove(evt) {
   if (!panState) return;
-  state.panX = clamp(panState.originPanX + (evt.clientX - panState.startX), -420, 420);
-  state.panY = clamp(panState.originPanY + (evt.clientY - panState.startY), -420, 420);
+  const dxSvg = (evt.clientX - panState.startX) / panState.pxPerSvg;
+  const dySvg = (evt.clientY - panState.startY) / panState.pxPerSvg;
+  state.panX = clamp(panState.originPanX + dxSvg, -PAN_LIMIT_X, PAN_LIMIT_X);
+  state.panY = clamp(panState.originPanY + dySvg, -PAN_LIMIT_Y, PAN_LIMIT_Y);
   updateViewportTransform();
 }
 
@@ -217,7 +250,7 @@ function onBrushMove(evt) {
   evt.preventDefault();
   const pt = svgPointFromEvent(evt);
   const last = brushDraft.pts[brushDraft.pts.length - 1];
-  if (Math.hypot(pt.x - last.x, pt.y - last.y) < 2.2) return;
+  if (Math.hypot(pt.x - last.x, pt.y - last.y) < 2.2 / Math.min(4, Math.max(1, state.zoom))) return;
   brushDraft.pts.push(pt);
   const nodes = buildBrushStroke(brushDraft.pts, state.brushSize, state.brushCap);
   if (nodes) renderDraftPath(buildPath(nodes));
@@ -276,7 +309,7 @@ function onShapeUp() {
   const { x0, y0, x1, y1 } = shapeDraft;
   shapeDraft = null;
   clearDraftLayer();
-  if (Math.hypot(x1 - x0, y1 - y0) < 6) return;
+  if (Math.hypot(x1 - x0, y1 - y0) < 6 / Math.max(1, state.zoom)) return;
   const nodes = buildShapeNodes(state.shapeKind, x0, y0, x1, y1);
   const mark = addCustomMark(nodes, { mirrored: state.mirrorMode });
   if (mark) {
@@ -313,24 +346,28 @@ function renderPenDraft() {
   }
   const { nodes, cursor } = penDraft;
   const d = buildOpenPenPath(nodes, penDraft.pulling ? null : cursor);
+  const invZoom = 1 / Math.max(0.65, state.zoom);
+  const startR = round(5.5 * invZoom, 2);
+  const anchorR = round(4 * invZoom, 2);
+  const handleR = round(3.6 * invZoom, 2);
   const anchors = nodes
     .map(
       (n, i) =>
-        `<circle class="draft-anchor${i === 0 ? ' start' : ''}" cx="${round(n.x)}" cy="${round(n.y)}" r="${i === 0 ? 5.5 : 4}"/>`
+        `<circle class="draft-anchor${i === 0 ? ' start' : ''}" cx="${round(n.x)}" cy="${round(n.y)}" r="${i === 0 ? startR : anchorR}"/>`
     )
     .join('');
 
   const last = nodes[nodes.length - 1];
   let handleMarkup = '';
-  if (last && Math.hypot(last.hOut.x, last.hOut.y) > 1.2) {
+  if (last && Math.hypot(last.hOut.x, last.hOut.y) > 1.2 * invZoom) {
     const hx = last.x + last.hOut.x;
     const hy = last.y + last.hOut.y;
     const ix = last.x + last.hIn.x;
     const iy = last.y + last.hIn.y;
     handleMarkup = `
       <line class="node-handle-line" x1="${round(ix)}" y1="${round(iy)}" x2="${round(hx)}" y2="${round(hy)}"/>
-      <circle class="handle-dot" cx="${round(hx)}" cy="${round(hy)}" r="3.6"/>
-      <circle class="handle-dot" cx="${round(ix)}" cy="${round(iy)}" r="3.6"/>
+      <circle class="handle-dot" cx="${round(hx)}" cy="${round(hy)}" r="${handleR}"/>
+      <circle class="handle-dot" cx="${round(ix)}" cy="${round(iy)}" r="${handleR}"/>
     `;
   }
 
@@ -364,7 +401,8 @@ function handlePenPointerDown(evt) {
 
   // Click near the first anchor closes the SVG path!
   const first = penDraft.nodes[0];
-  if (penDraft.nodes.length >= 3 && Math.hypot(pt.x - first.x, pt.y - first.y) < 14) {
+  const closeThreshold = 14 / Math.max(0.65, state.zoom);
+  if (penDraft.nodes.length >= 3 && Math.hypot(pt.x - first.x, pt.y - first.y) < closeThreshold) {
     finishPenPath();
     return;
   }
@@ -391,7 +429,7 @@ function onPenMove(evt) {
     const last = penDraft.nodes[penDraft.nodes.length - 1];
     const vx = pt.x - last.x;
     const vy = pt.y - last.y;
-    if (Math.hypot(vx, vy) > 2.5) {
+    if (Math.hypot(vx, vy) > 2.5 / Math.max(0.65, state.zoom)) {
       last.hOut = { x: vx, y: vy };
       last.hIn = { x: -vx, y: -vy };
       last.smooth = true;
@@ -414,6 +452,11 @@ function startPointerDrag(evt, { type, mark, nodeIndex = 0, handle = null, mirro
     // Pointer capture is optional.
   }
   const pointer = canonicalPointFromEvent(evt, mirrored);
+  const startNodes =
+    type === 'mark' || type === 'rotate' || type === 'scale'
+      ? mark.nodes.map(copyNode)
+      : null;
+  const startBounds = startNodes ? markBounds(startNodes) : null;
   dragState = {
     type,
     markId: mark.id,
@@ -422,7 +465,14 @@ function startPointerDrag(evt, { type, mark, nodeIndex = 0, handle = null, mirro
     mirrored,
     pointer,
     startNode: mark.nodes[nodeIndex] ? copyNode(mark.nodes[nodeIndex]) : null,
-    startNodes: type === 'mark' ? mark.nodes.map(copyNode) : null,
+    startNodes,
+    startBounds,
+    startAngle: startBounds
+      ? Math.atan2(pointer.y - startBounds.cy, pointer.x - startBounds.cx)
+      : 0,
+    startDist: startBounds
+      ? Math.max(4, Math.hypot(pointer.x - startBounds.cx, pointer.y - startBounds.cy))
+      : 1,
     startPointer: pointer,
     moved: false,
     snapshot: designSnapshot(),
@@ -445,7 +495,7 @@ function prepareMarkForEdit(mark, side) {
 }
 
 export function onCanvasPointerDown(evt) {
-  if (evt.button === 1 || (spaceHeld && evt.button === 0)) {
+  if (evt.button === 1 || ((evt.ctrlKey || panModeHeld) && evt.button === 0)) {
     startPanDrag(evt);
     return;
   }
@@ -456,10 +506,31 @@ export function onCanvasPointerDown(evt) {
   if (state.tool === 'pen') { handlePenPointerDown(evt); return; }
 
   const target = evt.target;
+  const transformEl = closestByClass(target, 'transform-btn');
   const handleEl = closestByClass(target, 'handle-hit');
   const nodeEl = closestByClass(target, 'node-hit');
   const selectedFillEl = closestByClass(target, 'mark-selected-fill');
   const pathEl = closestByClass(target, 'mark-path');
+
+  if (transformEl) {
+    evt.preventDefault();
+    const mark = state.marks.find(m => m.id === transformEl.dataset.markId);
+    if (!mark) return;
+    const side = transformEl.dataset.side;
+    const mode = transformEl.dataset.transform === 'rotate' ? 'rotate' : 'scale';
+    state.selectedId = mark.id;
+    const { activeMark, mirroredCoord, preSplitSnap } = prepareMarkForEdit(mark, side);
+    renderSelectionOverlay();
+    renderMarkPanel();
+    startPointerDrag(evt, {
+      type: mode,
+      mark: activeMark,
+      nodeIndex: state.selectedNode,
+      mirrored: mirroredCoord
+    });
+    if (preSplitSnap && dragState) dragState.snapshot = preSplitSnap;
+    return;
+  }
 
   if (handleEl) {
     evt.preventDefault();
@@ -564,7 +635,7 @@ function onPointerMove(evt) {
   const dx = current.x - dragState.startPointer.x;
   const dy = current.y - dragState.startPointer.y;
   if (!dragState.moved) {
-    if (Math.hypot(dx, dy) < 1.6) return;
+    if (Math.hypot(dx, dy) < 1.6 / Math.max(0.65, state.zoom)) return;
     dragState.moved = true;
     history.past.push(dragState.snapshot);
     if (history.past.length > MAX_HISTORY) history.past.shift();
@@ -573,10 +644,68 @@ function onPointerMove(evt) {
   }
   evt.preventDefault();
 
+  let statusReadout = null;
+
   if (dragState.type === 'mark') {
     for (let i = 0; i < mark.nodes.length; i++) {
       mark.nodes[i].x = clamp(dragState.startNodes[i].x + dx, 2, 638);
       mark.nodes[i].y = clamp(dragState.startNodes[i].y + dy, 4, 796);
+    }
+  } else if (dragState.type === 'rotate') {
+    const { cx, cy } = dragState.startBounds;
+    const curAngle = Math.atan2(current.y - cy, current.x - cx);
+    let delta = curAngle - dragState.startAngle;
+    if (evt.shiftKey) {
+      const snap = Math.PI / 12; // 15 deg
+      delta = Math.round(delta / snap) * snap;
+    }
+    const cos = Math.cos(delta);
+    const sin = Math.sin(delta);
+    for (let i = 0; i < mark.nodes.length; i++) {
+      const s = dragState.startNodes[i];
+      const rx = s.x - cx;
+      const ry = s.y - cy;
+      mark.nodes[i].x = clamp(cx + rx * cos - ry * sin, 2, 638);
+      mark.nodes[i].y = clamp(cy + rx * sin + ry * cos, 4, 796);
+      mark.nodes[i].hIn = {
+        x: s.hIn.x * cos - s.hIn.y * sin,
+        y: s.hIn.x * sin + s.hIn.y * cos
+      };
+      mark.nodes[i].hOut = {
+        x: s.hOut.x * cos - s.hOut.y * sin,
+        y: s.hOut.x * sin + s.hOut.y * cos
+      };
+    }
+    let deg = ((delta * 180) / Math.PI) % 360;
+    if (deg > 180) deg -= 360;
+    if (deg < -180) deg += 360;
+    if (dragState.mirrored) deg = -deg;
+    statusReadout = `旋转 ${deg >= 0 ? '+' : ''}${round(deg, 1).toFixed(1)}°`;
+  } else if (dragState.type === 'scale') {
+    const { cx, cy } = dragState.startBounds;
+    let sx;
+    let sy;
+    if (evt.altKey) {
+      const startDx = dragState.startPointer.x - cx;
+      const startDy = dragState.startPointer.y - cy;
+      const curDx = current.x - cx;
+      const curDy = current.y - cy;
+      sx = Math.abs(startDx) > 3 ? clamp(curDx / startDx, 0.18, 4.5) : 1;
+      sy = Math.abs(startDy) > 3 ? clamp(curDy / startDy, 0.18, 4.5) : 1;
+      statusReadout = `缩放 ${Math.round(sx * 100)}% × ${Math.round(sy * 100)}%`;
+    } else {
+      const curDist = Math.hypot(current.x - cx, current.y - cy);
+      const ratio = clamp(curDist / dragState.startDist, 0.18, 4.5);
+      sx = ratio;
+      sy = ratio;
+      statusReadout = `缩放 ${Math.round(ratio * 100)}%`;
+    }
+    for (let i = 0; i < mark.nodes.length; i++) {
+      const s = dragState.startNodes[i];
+      mark.nodes[i].x = clamp(cx + (s.x - cx) * sx, 2, 638);
+      mark.nodes[i].y = clamp(cy + (s.y - cy) * sy, 4, 796);
+      mark.nodes[i].hIn = { x: s.hIn.x * sx, y: s.hIn.y * sy };
+      mark.nodes[i].hOut = { x: s.hOut.x * sx, y: s.hOut.y * sy };
     }
   } else if (dragState.type === 'node') {
     const node = mark.nodes[dragState.nodeIndex];
@@ -613,8 +742,12 @@ function onPointerMove(evt) {
   renderSelectionOverlay();
   const node = mark.nodes[state.selectedNode];
   const coord = els.markPanelContent.querySelector('.node-toolbar-head .coord');
-  if (coord && node) {
-    coord.textContent = `X ${round(node.x, 1).toFixed(1)} · Y ${round(node.y, 1).toFixed(1)}`;
+  if (coord) {
+    if (statusReadout) {
+      coord.textContent = statusReadout;
+    } else if (node) {
+      coord.textContent = `X ${round(node.x, 1).toFixed(1)} · Y ${round(node.y, 1).toFixed(1)}`;
+    }
   }
 }
 
@@ -657,7 +790,7 @@ export function onCanvasDoubleClick(evt) {
   const mirrored = pathEl.dataset.side === 'mirror';
   const pt = canonicalPointFromEvent(evt, mirrored);
   const closest = closestPointOnMark(mark, pt);
-  if (closest.distance > 96) return;
+  if (closest.distance > 96 / Math.max(0.65, state.zoom)) return;
   pushHistory();
   state.selectedId = mark.id;
   const newIndex = splitNodeSegment(mark, closest.seg, closest.t);

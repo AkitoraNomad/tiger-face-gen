@@ -26,6 +26,7 @@ import {
   state
 } from './state.js';
 import { buildGeneratedMarks, generateForehead, makeExtraMark, numberMarks } from './generator.js';
+import { parseSvgText } from './importer.js';
 import {
   renderConstraintChips,
   renderHeaderStats,
@@ -118,6 +119,66 @@ export function clearAllMarks() {
   renderSelectionOverlay();
   renderUI();
   showToast('<b>已新建空白画布</b> <span class="mono">已切至画笔工具 · Ctrl+Z 可恢复</span>');
+}
+
+export function importSvgText(svgText, { mode = state.importMode, fileName = '' } = {}) {
+  try {
+    const parsed = parseSvgText(svgText);
+    if (!parsed.marks.length) {
+      showToast('<b>未识别到有效矢量路径</b> <span class="mono">请确认 SVG 包含 path/polygon/ellipse/rect</span>', 3000);
+      return false;
+    }
+    pushHistory();
+
+    if (mode === 'append') {
+      const merged = [...state.marks];
+      for (const m of parsed.marks) {
+        merged.push({
+          id: nextMarkId(merged),
+          groupId: m.groupId,
+          mirrored: m.mirrored,
+          nodes: m.nodes.map(copyNode)
+        });
+      }
+      const ordered = [];
+      for (const g of GROUPS) ordered.push(...merged.filter(m => m.groupId === g.id));
+      state.marks = ordered;
+      state.hiddenGroups = state.hiddenGroups.filter(
+        gid => !parsed.marks.some(m => m.groupId === gid)
+      );
+    } else {
+      const fresh = parsed.marks.map(m => ({
+        id: '',
+        groupId: m.groupId,
+        mirrored: m.mirrored,
+        nodes: m.nodes.map(copyNode)
+      }));
+      numberMarks(fresh);
+      state.marks = fresh;
+      state.hiddenGroups = [];
+      state.lockedGroups = [];
+      if (parsed.ink) state.ink = parsed.ink;
+      if (parsed.motif && MOTIFS.some(m => m.id === parsed.motif)) state.motif = parsed.motif;
+      state.seed = parsed.seed ? normalizeSeed(parsed.seed) : 'IMPORT';
+    }
+
+    state.tool = 'select';
+    state.selectedId = null;
+    state.selectedNode = 0;
+    renderMarks({ animate: true });
+    renderSelectionOverlay();
+    renderUI();
+    const label = fileName ? escapeHTML(fileName) : parsed.isStudioExport ? '工坊矢量' : '外部 SVG';
+    showToast(
+      `<b>已导入 ${label}</b> <span class="mono">${parsed.marks.length} 条路径 · ${mode === 'append' ? '已叠加' : '已替换'}</span>`,
+      2800
+    );
+    return true;
+  } catch (err) {
+    console.error(err);
+    showToast(`<b>导入失败</b> <span class="mono">${escapeHTML(err.message || '无效的 SVG 文件')}</span>`, 3200);
+    return false;
+  }
 }
 
 export function addCustomMark(nodes, { groupId = null, mirrored = state.mirrorMode } = {}) {
