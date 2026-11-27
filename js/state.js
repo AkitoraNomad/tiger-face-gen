@@ -2,9 +2,50 @@
    Central reactive application state, DOM refs & undo history
    ============================================================ */
 
-import { EYE_TONES, INK_SWATCHES, MAX_HISTORY, MOTIFS, PALETTES, PRESETS } from './config.js';
+import {
+  DEFAULT_EYE_PATCH_NODES,
+  DEFAULT_FUR_MASK_NODES,
+  EYE_TONES,
+  INK_SWATCHES,
+  MAX_HISTORY,
+  MOTIFS,
+  PALETTES,
+  PRESETS
+} from './config.js';
 import { $, $$, clamp } from './utils.js';
-import { cloneMark } from './geometry.js';
+import { cloneFurMask, cloneMark, copyNode } from './geometry.js';
+
+export function createDefaultFurMask() {
+  return {
+    visible: true,
+    mirrored: true,
+    nodes: DEFAULT_FUR_MASK_NODES.map(copyNode)
+  };
+}
+
+export function createDefaultEyePatch() {
+  return {
+    visible: true,
+    shapes: [
+      {
+        id: 'ep1',
+        mirrored: true,
+        nodes: DEFAULT_EYE_PATCH_NODES.map(copyNode)
+      }
+    ]
+  };
+}
+
+export function cloneEyePatch(eyePatch) {
+  return {
+    visible: eyePatch.visible !== false,
+    shapes: eyePatch.shapes.map(s => ({
+      id: s.id,
+      mirrored: s.mirrored !== false,
+      nodes: s.nodes.map(copyNode)
+    }))
+  };
+}
 
 export const state = {
   presetId: 'bengal',
@@ -21,12 +62,19 @@ export const state = {
   shapeKind: 'diamond', // 'diamond' | 'oval' | 'crescent'
   drawZone: 'auto', // 'auto' | 'forehead' | 'brow' | 'cheek' | 'jaw' | 'muzzle'
   marks: [],
+  furMask: createDefaultFurMask(),
+  furMaskSelected: false,
+  furMaskSelectedNode: 1,
+  eyePatch: createDefaultEyePatch(),
+  eyePatchSelectedId: null,
+  eyePatchSelectedNode: 0,
   hiddenGroups: [],
   lockedGroups: [],
   selectedId: null,
   selectedNode: 0,
   showAxis: true,
   exportScope: 'full',
+  exportIncludeFur: true,
   exportBackground: false,
   importMode: 'replace', // 'replace' | 'append'
   activeTab: 'mark',
@@ -62,6 +110,9 @@ export function bindDomElements() {
     faceDesc: $('#faceDesc'),
     svgDefs: $('#svgDefs'),
     underLayer: $('#underLayer'),
+    furClipWrap: $('#furClipWrap'),
+    furLayer: $('#furLayer'),
+    eyePatchLayer: $('#eyePatchLayer'),
     overLayer: $('#overLayer'),
     markLayer: $('#markLayer'),
     markClipWrap: $('#markClipWrap'),
@@ -106,6 +157,17 @@ export function getPalette() {
 
 export function getEyeTone() {
   return EYE_TONES[state.eyeTone] || EYE_TONES.ice;
+}
+
+export function getSelectedEyePatch() {
+  if (!state.eyePatchSelectedId || !state.eyePatch) return null;
+  return state.eyePatch.shapes.find(s => s.id === state.eyePatchSelectedId) || null;
+}
+
+export function getSelectedEyePatchNode(shape = getSelectedEyePatch()) {
+  if (!shape || !shape.nodes.length) return null;
+  state.eyePatchSelectedNode = clamp(state.eyePatchSelectedNode, 0, shape.nodes.length - 1);
+  return shape.nodes[state.eyePatchSelectedNode];
 }
 
 export function getSelectedMark() {
@@ -182,6 +244,12 @@ export function designSnapshot() {
     seed: state.seed,
     mirrorMode: state.mirrorMode,
     marks: state.marks.map(cloneMark),
+    furMask: cloneFurMask(state.furMask),
+    furMaskSelected: state.furMaskSelected,
+    furMaskSelectedNode: state.furMaskSelectedNode,
+    eyePatch: cloneEyePatch(state.eyePatch),
+    eyePatchSelectedId: state.eyePatchSelectedId,
+    eyePatchSelectedNode: state.eyePatchSelectedNode,
     hiddenGroups: [...state.hiddenGroups],
     lockedGroups: [...state.lockedGroups],
     selectedId: state.selectedId,
@@ -198,6 +266,15 @@ export function restoreSnapshot(snap) {
   state.seed = snap.seed;
   if (typeof snap.mirrorMode === 'boolean') state.mirrorMode = snap.mirrorMode;
   state.marks = snap.marks.map(cloneMark);
+  if (snap.furMask) state.furMask = cloneFurMask(snap.furMask);
+  state.furMaskSelected = Boolean(snap.furMaskSelected);
+  state.furMaskSelectedNode = snap.furMaskSelectedNode ?? 1;
+  if (snap.eyePatch) state.eyePatch = cloneEyePatch(snap.eyePatch);
+  state.eyePatchSelectedId = snap.eyePatchSelectedId || null;
+  state.eyePatchSelectedNode = snap.eyePatchSelectedNode ?? 0;
+  if (!state.eyePatch.shapes.some(s => s.id === state.eyePatchSelectedId)) {
+    state.eyePatchSelectedId = null;
+  }
   state.hiddenGroups = [...snap.hiddenGroups];
   state.lockedGroups = [...snap.lockedGroups];
   state.selectedId = snap.selectedId;

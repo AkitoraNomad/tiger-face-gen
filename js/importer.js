@@ -486,6 +486,120 @@ const SKIP_TAGS = new Set([
   'text'
 ]);
 
+function sanitizeNodes(rawNodes) {
+  if (!Array.isArray(rawNodes)) return null;
+  const out = [];
+  for (const n of rawNodes) {
+    const x = Number(n?.x);
+    const y = Number(n?.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const hInX = Number(n?.hIn?.x ?? 0);
+    const hInY = Number(n?.hIn?.y ?? 0);
+    const hOutX = Number(n?.hOut?.x ?? 0);
+    const hOutY = Number(n?.hOut?.y ?? 0);
+    out.push({
+      x: clamp(x, 2, 638),
+      y: clamp(y, 4, 796),
+      hIn: { x: Number.isFinite(hInX) ? hInX : 0, y: Number.isFinite(hInY) ? hInY : 0 },
+      hOut: { x: Number.isFinite(hOutX) ? hOutX : 0, y: Number.isFinite(hOutY) ? hOutY : 0 },
+      smooth: n?.smooth !== false
+    });
+  }
+  return out;
+}
+
+const FIXED_CROWN_PTS = [
+  [120, 250],
+  [110, 130],
+  [320, 100],
+  [530, 130],
+  [520, 250]
+];
+
+function isFixedCrownVertex(node) {
+  return FIXED_CROWN_PTS.some(([cx, cy]) => Math.hypot(node.x - cx, node.y - cy) < 3.5);
+}
+
+/* Fallback DOM parser when #furLayer exists in SVG without structured <metadata>. */
+function parseFurMaskFromDom(svgEl, rootMatrix) {
+  const furPath = svgEl.querySelector('#furLayer #furMaskPath, #furLayer path');
+  if (!furPath) return null;
+  const d = (furPath.getAttribute('d') || '').trim();
+  if (!d) return null;
+  const subpaths = parsePathDataToSubpaths(d);
+  if (!subpaths.length) return null;
+  const raw = applyMatrixToNodes(subpaths[0], rootMatrix);
+  if (raw.length < 7) return null;
+
+  // Locate the contiguous fixed-crown arch vertices and extract the remaining open editable chain
+  const crownIndices = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (isFixedCrownVertex(raw[i])) crownIndices.push(i);
+  }
+  if (crownIndices.length >= 3) {
+    // Walk from the vertex immediately after the last crown vertex around to the vertex right before the first
+    const n = raw.length;
+    let startIdx = -1;
+    for (let i = 0; i < n; i++) {
+      if (isFixedCrownVertex(raw[i]) && !isFixedCrownVertex(raw[(i + 1) % n])) {
+        startIdx = (i + 1) % n;
+        break;
+      }
+    }
+    if (startIdx >= 0) {
+      const open = [];
+      let cur = startIdx;
+      for (let step = 0; step < n; step++) {
+        if (isFixedCrownVertex(raw[cur])) break;
+        open.push(raw[cur]);
+        cur = (cur + 1) % n;
+      }
+      if (open.length >= 4) {
+        open[0].hIn = { x: 0, y: 0 };
+        open[open.length - 1].hOut = { x: 0, y: 0 };
+        return { visible: true, mirrored: false, nodes: open };
+      }
+    }
+  }
+  return null;
+}
+
+/* Fallback DOM parser when #eyePatchLayer exists in SVG without structured <metadata>. */
+function parseEyePatchFromDom(svgEl, rootMatrix) {
+  const epLayer = svgEl.querySelector('#eyePatchLayer');
+  if (!epLayer) return null;
+  const rightGroup = epLayer.querySelector('.eye-patch-right');
+  const mirrorGroup = epLayer.querySelector('.eye-patch-mirror');
+  const mirrorSet = new Set();
+  if (mirrorGroup) {
+    mirrorGroup.querySelectorAll('path').forEach(p => {
+      const d = (p.getAttribute('d') || '').trim();
+      if (d) mirrorSet.add(d);
+    });
+  }
+  const sourcePaths = rightGroup
+    ? Array.from(rightGroup.querySelectorAll('path'))
+    : Array.from(epLayer.querySelectorAll('path'));
+  const shapes = [];
+  sourcePaths.forEach(p => {
+    const d = (p.getAttribute('d') || '').trim();
+    if (!d) return;
+    const subpaths = parsePathDataToSubpaths(d);
+    const isMirrored = mirrorSet.has(d);
+    for (const rawNodes of subpaths) {
+      const nodes = applyMatrixToNodes(rawNodes, rootMatrix);
+      if (nodes.length >= 3) {
+        shapes.push({
+          id: `ep${shapes.length + 1}`,
+          mirrored: isMirrored,
+          nodes
+        });
+      }
+    }
+  });
+  return shapes.length ? { visible: true, shapes } : null;
+}
+
 export function parseSvgText(svgText) {
   const parser = new DOMParser();
   const doc = parser.parseFromString(String(svgText || ''), 'image/svg+xml');
@@ -550,7 +664,14 @@ export function parseSvgText(svgText) {
     const walk = (el, accMatrix, inheritedFill) => {
       const tag = (el.localName || el.tagName || '').toLowerCase();
       if (SKIP_TAGS.has(tag)) return;
-      if (el.id === 'underLayer' || el.id === 'overLayer' || el.id === 'interactionLayer') return;
+      if (
+        el.id === 'underLayer' ||
+        el.id === 'furClipWrap' ||
+        el.id === 'furLayer' ||
+        el.id === 'eyePatchLayer' ||
+        el.id === 'overLayer' ||
+        el.id === 'interactionLayer'
+      ) return;
       if (el.getAttribute('display') === 'none' || el.getAttribute('visibility') === 'hidden') return;
 
       const localTransform = parseTransform(el.getAttribute('transform'));
@@ -614,12 +735,47 @@ export function parseSvgText(svgText) {
     }
   }
 
+  // Parse editable facial fur mask & eye-patch layers (prefer lossless metadata, fallback to DOM)
+  let furMask = null;
+  if (meta?.furMask && Array.isArray(meta.furMask.nodes)) {
+    const nodes = sanitizeNodes(meta.furMask.nodes);
+    if (nodes && nodes.length >= 2) {
+      furMask = {
+        visible: meta.furMask.visible !== false,
+        mirrored: meta.furMask.mirrored !== false,
+        nodes
+      };
+    }
+  }
+  if (!furMask) furMask = parseFurMaskFromDom(svgEl, rootMatrix);
+
+  let eyePatch = null;
+  if (meta?.eyePatch && Array.isArray(meta.eyePatch.shapes)) {
+    const shapes = [];
+    for (const s of meta.eyePatch.shapes) {
+      const nodes = sanitizeNodes(s?.nodes);
+      if (nodes && nodes.length >= 3) {
+        shapes.push({
+          id: `ep${shapes.length + 1}`,
+          mirrored: s.mirrored !== false,
+          nodes
+        });
+      }
+    }
+    if (shapes.length) {
+      eyePatch = { visible: meta.eyePatch.visible !== false, shapes };
+    }
+  }
+  if (!eyePatch) eyePatch = parseEyePatchFromDom(svgEl, rootMatrix);
+
   // Put marks in canonical zone order
   const ordered = [];
   for (const g of GROUPS) ordered.push(...marks.filter(m => m.groupId === g.id));
 
   return {
     marks: ordered,
+    furMask,
+    eyePatch,
     ink: detectedInk,
     seed: meta?.seed || null,
     motif: meta?.motif || null,

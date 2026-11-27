@@ -19,6 +19,8 @@ import { preloadTigerAssets } from './tiger-base.js';
 import {
   renderConstraintChips,
   renderExportPanel,
+  renderEyePatch,
+  renderFurMask,
   renderMarkPanel,
   renderMarks,
   renderPresetList,
@@ -40,16 +42,26 @@ import {
   applyPreset,
   applySeedFromInput,
   clearAllMarks,
+  deleteSelectedEyePatchNode,
+  deleteSelectedFurNode,
   deleteSelectedMark,
   deleteSelectedNode,
   duplicateSelectedMark,
   importSvgText,
+  insertEyePatchNodeAfterSelected,
+  insertFurNodeAfterSelected,
   insertNodeAfterSelected,
   pushHistory,
   randomizeMarks,
   redo,
   regenerateMarksWithSeed,
+  resetEyePatch,
+  resetFurMask,
   resetLookToPreset,
+  selectEyePatch,
+  selectEyePatchNode,
+  selectFurMask,
+  selectFurNode,
   selectMarkById,
   selectNode,
   setEyeTone,
@@ -57,6 +69,12 @@ import {
   setPalette,
   setSelectedMarkGroup,
   setTool,
+  toggleEyePatchHidden,
+  toggleEyePatchMirror,
+  toggleEyePatchNodeSmooth,
+  toggleFurMaskHidden,
+  toggleFurMaskMirror,
+  toggleFurNodeSmooth,
   toggleGroupHidden,
   toggleGroupLock,
   toggleMirrorMode,
@@ -121,7 +139,24 @@ function handleMarkPanelClick(evt) {
   }
   if (action === 'toggle-lock') {
     toggleGroupLock(actionEl.dataset.group);
+    return;
   }
+  if (action === 'select-fur-mask') { selectFurMask({ tab: true }); return; }
+  if (action === 'toggle-fur-hidden') { toggleFurMaskHidden(); return; }
+  if (action === 'reset-fur-mask') { resetFurMask(); return; }
+  if (action === 'toggle-fur-mirror') { toggleFurMaskMirror(); return; }
+  if (action === 'select-fur-node') { selectFurNode(Number(actionEl.dataset.node)); return; }
+  if (action === 'toggle-fur-smooth') { toggleFurNodeSmooth(); return; }
+  if (action === 'insert-fur-node') { insertFurNodeAfterSelected(); return; }
+  if (action === 'delete-fur-node') { deleteSelectedFurNode(); return; }
+  if (action === 'select-eye-patch') { selectEyePatch({ tab: true }); return; }
+  if (action === 'toggle-eye-patch-hidden') { toggleEyePatchHidden(); return; }
+  if (action === 'reset-eye-patch') { resetEyePatch(); return; }
+  if (action === 'toggle-eye-patch-mirror') { toggleEyePatchMirror(); return; }
+  if (action === 'select-eye-patch-node') { selectEyePatchNode(Number(actionEl.dataset.node)); return; }
+  if (action === 'toggle-eye-patch-smooth') { toggleEyePatchNodeSmooth(); return; }
+  if (action === 'insert-eye-patch-node') { insertEyePatchNodeAfterSelected(); return; }
+  if (action === 'delete-eye-patch-node') { deleteSelectedEyePatchNode(); }
 }
 
 function handleMarkPanelChange(evt) {
@@ -235,6 +270,9 @@ function handleExportPanelChange(evt) {
   } else if (target.name === 'importMode') {
     state.importMode = target.value;
     renderExportPanel();
+  } else if (target.id === 'exportFurToggle') {
+    state.exportIncludeFur = target.checked;
+    renderExportPanel();
   } else if (target.id === 'exportBgToggle') {
     state.exportBackground = target.checked;
     renderExportPanel();
@@ -321,9 +359,11 @@ function onGlobalKeyDown(evt) {
       setTool('select');
       return;
     }
-    if (state.selectedId) {
+    if (state.selectedId || state.furMaskSelected || state.eyePatchSelectedId) {
       state.selectedId = null;
       state.selectedNode = 0;
+      state.furMaskSelected = false;
+      state.eyePatchSelectedId = null;
       renderSelectionOverlay();
       renderMarkPanel();
     }
@@ -335,6 +375,16 @@ function onGlobalKeyDown(evt) {
       popPenAnchor();
       return;
     }
+    if (state.furMaskSelected && state.tool === 'select') {
+      evt.preventDefault();
+      deleteSelectedFurNode();
+      return;
+    }
+    if (state.eyePatchSelectedId && state.tool === 'select') {
+      evt.preventDefault();
+      deleteSelectedEyePatchNode();
+      return;
+    }
     if (state.selectedId && state.tool === 'select') {
       evt.preventDefault();
       deleteSelectedMark();
@@ -342,7 +392,11 @@ function onGlobalKeyDown(evt) {
     return;
   }
   const isArrow = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(evt.key);
-  if (isArrow && state.selectedId && state.tool === 'select') {
+  if (
+    isArrow &&
+    (state.selectedId || state.furMaskSelected || state.eyePatchSelectedId) &&
+    state.tool === 'select'
+  ) {
     evt.preventDefault();
     const step = evt.shiftKey ? 5 : state.zoom >= 4 ? 0.25 : 1;
     const dx = evt.key === 'ArrowLeft' ? -step : evt.key === 'ArrowRight' ? step : 0;
@@ -519,6 +573,8 @@ function init() {
   }).map(m => ({ ...m, mirrored: true }));
 
   renderStaticFace();
+  renderFurMask();
+  renderEyePatch();
   renderMarks({ animate: true });
   renderSelectionOverlay();
   renderUI();

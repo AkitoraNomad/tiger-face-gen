@@ -540,3 +540,145 @@ export function nearestNodeIndex(mark, pt) {
   });
   return best;
 }
+
+/* ============================================================
+   Facial Orange Fur Mask Layer (Fixed Top Crown + Editable Side/Bottom Edge)
+   ============================================================ */
+
+export function cloneFurMask(furMask) {
+  return {
+    visible: furMask.visible !== false,
+    mirrored: furMask.mirrored !== false,
+    nodes: furMask.nodes.map(copyNode)
+  };
+}
+
+export function isFurNodePinned(furMask, index) {
+  if (!furMask || !furMask.nodes.length) return true;
+  if (index === 0) return true;
+  if (furMask.mirrored === false && index === furMask.nodes.length - 1) return true;
+  return false;
+}
+
+export function isFurNodeCenterLocked(furMask, index) {
+  return Boolean(furMask && furMask.mirrored !== false && index === furMask.nodes.length - 1);
+}
+
+/* Expand a mirrored right-half open fur edge [rightTemple -> ... -> center(320)]
+   into a single continuous open edge [rightTemple -> ... -> center -> ... -> leftTemple]. */
+export function expandMirroredFurNodes(rightNodes) {
+  if (!rightNodes || rightNodes.length < 2) return [];
+  const right = rightNodes.map(copyNode);
+  const n = right.length;
+  const center = right[n - 1];
+  center.x = 320;
+  // Mirror center's incoming tangent symmetrically to outgoing tangent for smooth continuation
+  center.hOut = { x: -(center.hIn?.x || 0), y: center.hIn?.y || 0 };
+
+  const left = [];
+  for (let i = n - 2; i >= 0; i--) {
+    const src = rightNodes[i];
+    left.push({
+      x: 640 - src.x,
+      y: src.y,
+      hIn: { x: -(src.hOut?.x || 0), y: src.hOut?.y || 0 },
+      hOut: { x: -(src.hIn?.x || 0), y: src.hIn?.y || 0 },
+      smooth: src.smooth !== false
+    });
+  }
+  if (left.length) left[left.length - 1].hOut = { x: 0, y: 0 };
+  return [...right, ...left];
+}
+
+function appendOpenCubicChain(nodes) {
+  if (!nodes || nodes.length < 2) return '';
+  let d = '';
+  for (let i = 0; i < nodes.length - 1; i++) {
+    const a = nodes[i];
+    const b = nodes[i + 1];
+    const c1x = a.x + (a.hOut?.x || 0);
+    const c1y = a.y + (a.hOut?.y || 0);
+    const c2x = b.x + (b.hIn?.x || 0);
+    const c2y = b.y + (b.hIn?.y || 0);
+    const straight =
+      Math.abs(c1x - a.x) < 0.01 &&
+      Math.abs(c1y - a.y) < 0.01 &&
+      Math.abs(c2x - b.x) < 0.01 &&
+      Math.abs(c2y - b.y) < 0.01;
+    if (straight) {
+      d += `L${round(b.x)},${round(b.y)}`;
+    } else {
+      d += `C${round(c1x)},${round(c1y)} ${round(c2x)},${round(c2y)} ${round(b.x)},${round(b.y)}`;
+    }
+  }
+  return d;
+}
+
+/* Closed SVG path for the facial orange fur mask:
+   Fixed top crown arch (welded to top of head & clipped by HEAD_CLIP_PATH)
+   + editable right/bottom/left lower boundary. */
+export function buildFurMaskPath(furMask) {
+  if (!furMask || !furMask.nodes || furMask.nodes.length < 2) return '';
+  const openNodes =
+    furMask.mirrored !== false ? expandMirroredFurNodes(furMask.nodes) : furMask.nodes;
+  const rightStart = openNodes[0];
+  const leftEnd = openNodes[openNodes.length - 1];
+  const fixedTop =
+    `M${round(leftEnd.x)},${round(leftEnd.y)}` +
+    `L120,250L110,130L320,100L530,130L520,250` +
+    `L${round(rightStart.x)},${round(rightStart.y)}`;
+  return fixedTop + appendOpenCubicChain(openNodes) + 'Z';
+}
+
+/* Open SVG path for ONLY the editable side/bottom edge (for selection highlight). */
+export function buildFurEditableEdgePath(nodes) {
+  if (!nodes || nodes.length < 2) return '';
+  return `M${round(nodes[0].x)},${round(nodes[0].y)}` + appendOpenCubicChain(nodes);
+}
+
+export function splitFurEdgeSegment(furMask, segmentIndex, t) {
+  const nodes = furMask.nodes;
+  if (segmentIndex < 0 || segmentIndex >= nodes.length - 1) return segmentIndex;
+  const a = nodes[segmentIndex];
+  const b = nodes[segmentIndex + 1];
+  const p0 = { x: a.x, y: a.y };
+  const p1 = { x: a.x + (a.hOut?.x || 0), y: a.y + (a.hOut?.y || 0) };
+  const p2 = { x: b.x + (b.hIn?.x || 0), y: b.y + (b.hIn?.y || 0) };
+  const p3 = { x: b.x, y: b.y };
+  const split = splitCubic(p0, p1, p2, p3, clamp(t, 0.04, 0.96));
+  const newNode = {
+    x: split.q.x,
+    y: split.q.y,
+    hIn: { x: split.p012.x - split.q.x, y: split.p012.y - split.q.y },
+    hOut: { x: split.p123.x - split.q.x, y: split.p123.y - split.q.y },
+    smooth: true
+  };
+  a.hOut = { x: split.p01.x - p0.x, y: split.p01.y - p0.y };
+  b.hIn = { x: split.p23.x - p3.x, y: split.p23.y - p3.y };
+  const insertAt = segmentIndex + 1;
+  nodes.splice(insertAt, 0, newNode);
+  return insertAt;
+}
+
+export function closestPointOnFurEdge(nodes, pt) {
+  let best = { distance: Infinity, seg: 0, t: 0.5, point: null };
+  for (let i = 0; i < nodes.length - 1; i++) {
+    const a = nodes[i];
+    const b = nodes[i + 1];
+    const p0 = { x: a.x, y: a.y };
+    const p1 = { x: a.x + (a.hOut?.x || 0), y: a.y + (a.hOut?.y || 0) };
+    const p2 = { x: b.x + (b.hIn?.x || 0), y: b.y + (b.hIn?.y || 0) };
+    const p3 = { x: b.x, y: b.y };
+    const samples = 28;
+    for (let s = 0; s <= samples; s++) {
+      const t = s / samples;
+      const p = cubicPoint(p0, p1, p2, p3, t);
+      const dx = p.x - pt.x;
+      const dy = p.y - pt.y;
+      const d = dx * dx + dy * dy;
+      if (d < best.distance) best = { distance: d, seg: i, t, point: p };
+    }
+  }
+  best.distance = Math.sqrt(best.distance);
+  return best;
+}

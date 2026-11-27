@@ -1042,7 +1042,13 @@ svg {
 
 .artboard[data-tool="brush"] .mark-path,
 .artboard[data-tool="pen"] .mark-path,
-.artboard[data-tool="shape"] .mark-path {
+.artboard[data-tool="shape"] .mark-path,
+.artboard[data-tool="brush"] .fur-mask-path,
+.artboard[data-tool="pen"] .fur-mask-path,
+.artboard[data-tool="shape"] .fur-mask-path,
+.artboard[data-tool="brush"] .eye-patch-path,
+.artboard[data-tool="pen"] .eye-patch-path,
+.artboard[data-tool="shape"] .eye-patch-path {
   pointer-events: none;
 }
 
@@ -1789,6 +1795,36 @@ svg {
   height: 26px;
 }
 
+.zone-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+
+.zone-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.fur-badge {
+  background: var(--accent-soft) !important;
+  color: var(--accent-hover) !important;
+  border-color: rgba(249, 115, 22, 0.42) !important;
+}
+
+.ep-badge {
+  background: rgba(240, 235, 224, 0.14) !important;
+  color: #f0ebe0 !important;
+  border-color: rgba(240, 235, 224, 0.35) !important;
+}
+
 /* Keyboard Shortcuts */
 .shortcut-grid {
   display: grid;
@@ -2132,6 +2168,56 @@ svg {
 
 .transform-btn:hover .transform-btn-icon {
   stroke: #111318;
+}
+
+/* Editable Facial Orange Fur Mask & Eye-Patch Layers */
+.fur-mask-path,
+.eye-patch-path {
+  cursor: pointer;
+}
+
+.eye-patch-path:hover {
+  stroke: #38bdf8;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.fur-edge-halo {
+  fill: none;
+  stroke: rgba(15, 17, 22, 0.72);
+  stroke-width: 3.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.fur-edge-selected {
+  fill: none;
+  stroke: #f97316;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.fur-edge-hit {
+  fill: none;
+  stroke: transparent;
+  cursor: crosshair;
+}
+
+.fur-node-pinned {
+  fill: #161922;
+  stroke: #94a3b8;
+  stroke-width: 1.6;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.fur-node-dot.center-locked {
+  stroke: #38bdf8;
 }
 
 .marking-fresh .marks-clip {

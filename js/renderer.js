@@ -2,9 +2,24 @@
    Reactive DOM & SVG rendering (stage, marks, overlays, panels)
    ============================================================ */
 
-import { EYE_TONES, GROUPS, GROUP_MAP, MOTIFS, PALETTES, PRESETS } from './config.js';
+import {
+  EYE_PATCH_FILL,
+  EYE_TONES,
+  GROUPS,
+  GROUP_MAP,
+  MOTIFS,
+  PALETTES,
+  PRESETS
+} from './config.js';
 import { $$, clamp, escapeHTML, pad2, round } from './utils.js';
-import { buildPath, markBounds } from './geometry.js';
+import {
+  buildFurEditableEdgePath,
+  buildFurMaskPath,
+  buildPath,
+  isFurNodeCenterLocked,
+  isFurNodePinned,
+  markBounds
+} from './geometry.js';
 import {
   currentInkName,
   els,
@@ -12,6 +27,8 @@ import {
   getEyeTone,
   getPalette,
   getPreset,
+  getSelectedEyePatch,
+  getSelectedEyePatchNode,
   getSelectedMark,
   getSelectedNode,
   groupStrokeCount,
@@ -22,7 +39,13 @@ import {
   state,
   visibleMarks
 } from './state.js';
-import { buildDefs, buildOverLayer, buildUnderLayer, ensureLayerUrls } from './tiger-base.js';
+import {
+  buildDefs,
+  buildOverLayer,
+  buildUnderLayer,
+  ensureLayerUrls,
+  getFurMaskFill
+} from './tiger-base.js';
 
 let renderMarksTimer = null;
 let toastTimer = null;
@@ -31,6 +54,8 @@ let faceRenderToken = 0;
 export function updateBaseOpacityUI() {
   const op = clamp(state.baseOpacity, 0, 1);
   if (els.underLayer) els.underLayer.setAttribute('opacity', String(round(op, 2)));
+  if (els.furLayer) els.furLayer.setAttribute('opacity', String(round(op, 2)));
+  if (els.eyePatchLayer) els.eyePatchLayer.setAttribute('opacity', String(round(op, 2)));
   if (els.overLayer) els.overLayer.setAttribute('opacity', String(round(op, 2)));
   const slider = document.querySelector('#baseOpacitySlider');
   if (slider && document.activeElement !== slider) {
@@ -38,6 +63,64 @@ export function updateBaseOpacityUI() {
   }
   const readout = document.querySelector('#baseOpacityVal');
   if (readout) readout.textContent = `${Math.round(op * 100)}%`;
+}
+
+export function renderEyePatch() {
+  if (!els.eyePatchLayer) return;
+  if (!state.eyePatch || state.eyePatch.visible === false) {
+    els.eyePatchLayer.innerHTML = '';
+    return;
+  }
+  const primary = state.eyePatch.shapes
+    .map(
+      s =>
+        `<path class="eye-patch-path" data-eye-patch-id="${s.id}" data-side="right" d="${buildPath(s.nodes)}" fill="${EYE_PATCH_FILL}"/>`
+    )
+    .join('');
+  const mirrored = state.eyePatch.shapes
+    .filter(s => s.mirrored !== false)
+    .map(
+      s =>
+        `<path class="eye-patch-path" data-eye-patch-id="${s.id}" data-side="mirror" d="${buildPath(s.nodes)}" fill="${EYE_PATCH_FILL}"/>`
+    )
+    .join('');
+  els.eyePatchLayer.innerHTML = `
+    <g class="eye-patch-right">${primary}</g>
+    ${mirrored ? `<g class="eye-patch-mirror" transform="translate(640 0) scale(-1 1)">${mirrored}</g>` : ''}
+  `;
+}
+
+export function updateEyePatchDom(shape) {
+  if (!els.eyePatchLayer || !shape) return;
+  const d = buildPath(shape.nodes);
+  const paths = $$(`.eye-patch-path[data-eye-patch-id="${shape.id}"]`, els.eyePatchLayer);
+  if (!paths.length) {
+    renderEyePatch();
+    return;
+  }
+  paths.forEach(p => p.setAttribute('d', d));
+}
+
+export function renderFurMask() {
+  if (!els.furLayer) return;
+  if (!state.furMask || state.furMask.visible === false) {
+    els.furLayer.innerHTML = '';
+    return;
+  }
+  const d = buildFurMaskPath(state.furMask);
+  const fill = getFurMaskFill(state.paletteId);
+  els.furLayer.innerHTML = `<path id="furMaskPath" class="fur-mask-path" d="${d}" fill="${fill}"/>`;
+}
+
+export function updateFurMaskDom() {
+  if (!els.furLayer) return;
+  const path = els.furLayer.querySelector('#furMaskPath');
+  if (!path) {
+    renderFurMask();
+    return;
+  }
+  path.setAttribute('d', buildFurMaskPath(state.furMask));
+  path.setAttribute('fill', getFurMaskFill(state.paletteId));
 }
 
 export function renderStaticFace() {
@@ -123,9 +206,11 @@ export function updateMarkPathDom(mark) {
   );
 }
 
-function overlaySide(mark, mirror) {
+function overlaySide(mark, mirror, { kind = 'mark' } = {}) {
   const d = buildPath(mark.nodes);
-  const selectedNodeIndex = state.selectedNode;
+  const isEyePatch = kind === 'eye-patch';
+  const idAttr = isEyePatch ? `data-eye-patch-id="${mark.id}"` : `data-mark-id="${mark.id}"`;
+  const selectedNodeIndex = isEyePatch ? state.eyePatchSelectedNode : state.selectedNode;
   const node = mark.nodes[selectedNodeIndex] || mark.nodes[0];
   const side = mirror ? 'mirror' : 'right';
   const hitMarkup = [];
@@ -139,7 +224,7 @@ function overlaySide(mark, mirror) {
   const handleHitR = round(16 * invZoom, 2);
 
   visualMarkup.push(
-    `<path class="mark-selected-fill" data-mark-id="${mark.id}" data-side="${side}" d="${d}"/>`
+    `<path class="mark-selected-fill${isEyePatch ? ' ep-selected-fill' : ''}" ${idAttr} data-side="${side}" d="${d}"/>`
   );
   visualMarkup.push(`<path class="mark-halo" d="${d}"/>`);
   visualMarkup.push(`<path class="mark-selected" d="${d}"/>`);
@@ -151,7 +236,7 @@ function overlaySide(mark, mirror) {
       `<circle class="node-dot${selected ? ' selected' : ''}${n.smooth === false ? ' corner' : ''}" cx="${round(n.x)}" cy="${round(n.y)}" r="${selected ? selDotR : dotR}"/>`
     );
     hitMarkup.push(
-      `<circle class="node-hit" data-mark-id="${mark.id}" data-node="${i}" data-side="${side}" cx="${round(n.x)}" cy="${round(n.y)}" r="${nodeHitR}"${selected ? ' data-selected="1"' : ''}><title>节点 ${pad2(i + 1)}</title></circle>`
+      `<circle class="node-hit" ${idAttr} data-node="${i}" data-side="${side}" cx="${round(n.x)}" cy="${round(n.y)}" r="${nodeHitR}"${selected ? ' data-selected="1"' : ''}><title>节点 ${pad2(i + 1)}</title></circle>`
     );
   }
 
@@ -169,7 +254,7 @@ function overlaySide(mark, mirror) {
         `<circle class="handle-dot" cx="${round(hIn.x)}" cy="${round(hIn.y)}" r="${handleDotR}"/>`
       );
       hitMarkup.push(
-        `<circle class="handle-hit" data-mark-id="${mark.id}" data-node="${selectedNodeIndex}" data-handle="in" data-side="${side}" cx="${round(hIn.x)}" cy="${round(hIn.y)}" r="${handleHitR}"><title>入切线</title></circle>`
+        `<circle class="handle-hit" ${idAttr} data-node="${selectedNodeIndex}" data-handle="in" data-side="${side}" cx="${round(hIn.x)}" cy="${round(hIn.y)}" r="${handleHitR}"><title>入切线</title></circle>`
       );
     }
     if (outLen > 0.8) {
@@ -180,7 +265,7 @@ function overlaySide(mark, mirror) {
         `<circle class="handle-dot" cx="${round(hOut.x)}" cy="${round(hOut.y)}" r="${handleDotR}"/>`
       );
       hitMarkup.push(
-        `<circle class="handle-hit" data-mark-id="${mark.id}" data-node="${selectedNodeIndex}" data-handle="out" data-side="${side}" cx="${round(hOut.x)}" cy="${round(hOut.y)}" r="${handleHitR}"><title>出切线</title></circle>`
+        `<circle class="handle-hit" ${idAttr} data-node="${selectedNodeIndex}" data-handle="out" data-side="${side}" cx="${round(hOut.x)}" cy="${round(hOut.y)}" r="${handleHitR}"><title>出切线</title></circle>`
       );
     }
   }
@@ -203,13 +288,13 @@ function overlaySide(mark, mirror) {
       <line x1="-3.5" y1="0" x2="3.5" y2="0"/>
       <line x1="0" y1="-3.5" x2="0" y2="3.5"/>
     </g>
-    <g class="transform-btn transform-rotate-btn" data-mark-id="${mark.id}" data-side="${side}" data-transform="rotate" transform="translate(${round(bounds.cx)} ${round(rotY)}) scale(${gizmoScale})">
-      <circle class="transform-btn-hit" cx="0" cy="0" r="17"><title>拖拽旋转面纹（按住 Shift 15° 吸附）</title></circle>
+    <g class="transform-btn transform-rotate-btn" ${idAttr} data-side="${side}" data-transform="rotate" transform="translate(${round(bounds.cx)} ${round(rotY)}) scale(${gizmoScale})">
+      <circle class="transform-btn-hit" cx="0" cy="0" r="17"><title>拖拽旋转（按住 Shift 15° 吸附）</title></circle>
       <circle class="transform-btn-bg" cx="0" cy="0" r="10.5"/>
       <path class="transform-btn-icon" d="M3.9 -1.5A4.2 4.2 0 1 0 3.3 2.7M3.9 -4.5v3.2H.7"/>
     </g>
-    <g class="transform-btn transform-scale-btn" data-mark-id="${mark.id}" data-side="${side}" data-transform="scale" transform="translate(${round(bx1)} ${round(by1)}) scale(${gizmoScale})">
-      <circle class="transform-btn-hit" cx="0" cy="0" r="17"><title>拖拽缩放面纹（按住 Alt 自由宽高缩放）</title></circle>
+    <g class="transform-btn transform-scale-btn" ${idAttr} data-side="${side}" data-transform="scale" transform="translate(${round(bx1)} ${round(by1)}) scale(${gizmoScale})">
+      <circle class="transform-btn-hit" cx="0" cy="0" r="17"><title>拖拽缩放（按住 Alt 自由宽高缩放）</title></circle>
       <circle class="transform-btn-bg" cx="0" cy="0" r="10.5"/>
       <path class="transform-btn-icon" d="M-3.8 -3.8L3.8 3.8M-3.8 -.4v-3.4h3.4M3.8 .4v3.4H.4"/>
     </g>
@@ -221,7 +306,112 @@ function overlaySide(mark, mirror) {
     : `<g>${content}</g>`;
 }
 
+function furOverlaySide(furMask, mirror) {
+  const nodes = furMask.nodes;
+  const side = mirror ? 'mirror' : 'right';
+  const d = buildFurEditableEdgePath(nodes);
+  const selectedIndex = state.furMaskSelectedNode;
+  const invZoom = 1 / Math.max(0.65, state.zoom);
+  const dotR = round(3.9 * invZoom, 2);
+  const selDotR = round(5.2 * invZoom, 2);
+  const pinR = round(3.8 * invZoom, 2);
+  const nodeHitR = round(16 * invZoom, 2);
+  const handleDotR = round(3.8 * invZoom, 2);
+  const handleHitR = round(15 * invZoom, 2);
+  const edgeHitW = round(14 * invZoom, 2);
+
+  const visualMarkup = [
+    `<path class="fur-edge-halo" d="${d}"/>`,
+    `<path class="fur-edge-selected" d="${d}"/>`,
+    `<path class="fur-edge-hit" data-side="${side}" d="${d}" stroke-width="${edgeHitW}"/>`
+  ];
+  const handleMarkup = [];
+  const hitMarkup = [];
+
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    const pinned = isFurNodePinned(furMask, i);
+    const centerLocked = isFurNodeCenterLocked(furMask, i);
+    if (pinned) {
+      // Fixed upper temple anchor connected to the crown (non-editable)
+      visualMarkup.push(
+        `<rect class="fur-node-pinned" x="${round(n.x - pinR)}" y="${round(n.y - pinR)}" width="${round(pinR * 2)}" height="${round(pinR * 2)}" rx="${round(1 * invZoom, 2)}"/>`
+      );
+      continue;
+    }
+    // Avoid duplicating center-seam node hit target on mirror side
+    if (mirror && centerLocked) continue;
+
+    const selected = i === selectedIndex;
+    visualMarkup.push(
+      `<circle class="node-dot fur-node-dot${selected ? ' selected' : ''}${n.smooth === false ? ' corner' : ''}${centerLocked ? ' center-locked' : ''}" cx="${round(n.x)}" cy="${round(n.y)}" r="${selected ? selDotR : dotR}"/>`
+    );
+    hitMarkup.push(
+      `<circle class="node-hit fur-node-hit" data-fur-node="${i}" data-side="${side}" cx="${round(n.x)}" cy="${round(n.y)}" r="${nodeHitR}"${selected ? ' data-selected="1"' : ''}><title>${centerLocked ? '中轴底部节点（可上下拖拽）' : `毛发边缘节点 ${pad2(i)}`}</title></circle>`
+    );
+  }
+
+  const node = nodes[selectedIndex];
+  if (node && !isFurNodePinned(furMask, selectedIndex)) {
+    const centerLocked = isFurNodeCenterLocked(furMask, selectedIndex);
+    const hy = (dx, dy) => ({ x: node.x + dx, y: node.y + dy });
+    const hIn = hy(node.hIn.x, node.hIn.y);
+    const hOut = hy(node.hOut.x, node.hOut.y);
+    if (Math.hypot(node.hIn.x, node.hIn.y) > 0.8) {
+      handleMarkup.push(
+        `<line class="node-handle-line" x1="${round(node.x)}" y1="${round(node.y)}" x2="${round(hIn.x)}" y2="${round(hIn.y)}"/>`
+      );
+      handleMarkup.push(
+        `<circle class="handle-dot" cx="${round(hIn.x)}" cy="${round(hIn.y)}" r="${handleDotR}"/>`
+      );
+      hitMarkup.push(
+        `<circle class="handle-hit fur-handle-hit" data-fur-node="${selectedIndex}" data-handle="in" data-side="${side}" cx="${round(hIn.x)}" cy="${round(hIn.y)}" r="${handleHitR}"><title>入切线</title></circle>`
+      );
+    }
+    if (!centerLocked && Math.hypot(node.hOut.x, node.hOut.y) > 0.8) {
+      handleMarkup.push(
+        `<line class="node-handle-line" x1="${round(node.x)}" y1="${round(node.y)}" x2="${round(hOut.x)}" y2="${round(hOut.y)}"/>`
+      );
+      handleMarkup.push(
+        `<circle class="handle-dot" cx="${round(hOut.x)}" cy="${round(hOut.y)}" r="${handleDotR}"/>`
+      );
+      hitMarkup.push(
+        `<circle class="handle-hit fur-handle-hit" data-fur-node="${selectedIndex}" data-handle="out" data-side="${side}" cx="${round(hOut.x)}" cy="${round(hOut.y)}" r="${handleHitR}"><title>出切线</title></circle>`
+      );
+    }
+  }
+
+  const content = `${visualMarkup.join('')}${handleMarkup.join('')}${hitMarkup.join('')}`;
+  return mirror
+    ? `<g transform="translate(640 0) scale(-1 1)">${content}</g>`
+    : `<g>${content}</g>`;
+}
+
 export function renderSelectionOverlay() {
+  if (state.furMaskSelected && state.furMask?.visible !== false && state.tool === 'select') {
+    const nodes = state.furMask.nodes;
+    const maxEditable = state.furMask.mirrored !== false ? nodes.length - 1 : nodes.length - 2;
+    state.furMaskSelectedNode = clamp(state.furMaskSelectedNode, 1, Math.max(1, maxEditable));
+    const mirrorMarkup =
+      state.furMask.mirrored !== false ? furOverlaySide(state.furMask, true) : '';
+    els.interactionLayer.innerHTML = furOverlaySide(state.furMask, false) + mirrorMarkup;
+    $$('.mark-path', els.faceSvg).forEach(p => p.classList.add('mark-dim'));
+    return;
+  }
+
+  const eyePatchShape = getSelectedEyePatch();
+  if (eyePatchShape && state.eyePatch?.visible !== false && state.tool === 'select') {
+    state.eyePatchSelectedNode = clamp(state.eyePatchSelectedNode, 0, eyePatchShape.nodes.length - 1);
+    const mirrorMarkup =
+      eyePatchShape.mirrored !== false
+        ? overlaySide(eyePatchShape, true, { kind: 'eye-patch' })
+        : '';
+    els.interactionLayer.innerHTML =
+      overlaySide(eyePatchShape, false, { kind: 'eye-patch' }) + mirrorMarkup;
+    $$('.mark-path', els.faceSvg).forEach(p => p.classList.add('mark-dim'));
+    return;
+  }
+
   const mark = getSelectedMark();
   if (!mark || state.hiddenGroups.includes(mark.groupId) || state.tool !== 'select') {
     els.interactionLayer.innerHTML = '';
@@ -443,10 +633,24 @@ function nodeStripHTML(mark) {
 }
 
 function zoneSectionHTML() {
+  const fur = state.furMask;
+  const furHidden = fur?.visible === false;
+  const furActive = state.furMaskSelected;
+  const furFill = getFurMaskFill(state.paletteId);
+  const furEditableCount = fur
+    ? Math.max(0, fur.nodes.length - (fur.mirrored !== false ? 1 : 2))
+    : 0;
+
+  const ep = state.eyePatch;
+  const epHidden = ep?.visible === false;
+  const epActive = Boolean(getSelectedEyePatch());
+  const epNodeCount = ep?.shapes?.[0]?.nodes?.length || 0;
+  const epMirrored = ep?.shapes?.length === 1 && ep.shapes[0].mirrored !== false;
+
   return `
     <div class="inspector-section">
       <div class="inspector-heading">
-        <h3>面纹图层</h3>
+        <h3>面纹与毛发图层</h3>
         <span class="side-note">${markCountSummary().zones} / ${GROUPS.length} 可见</span>
       </div>
       <div class="zone-list">
@@ -454,7 +658,7 @@ function zoneSectionHTML() {
           const strokes = groupStrokeCount(g.id);
           const hidden = state.hiddenGroups.includes(g.id);
           const locked = state.lockedGroups.includes(g.id);
-          const active = getSelectedMark()?.groupId === g.id;
+          const active = !furActive && !epActive && getSelectedMark()?.groupId === g.id;
           return `<div class="zone-row${hidden ? ' hidden-zone' : ''}${locked ? ' locked-zone' : ''}${active ? ' active' : ''}">
             <button type="button" class="zone-main" data-action="select-group" data-group="${g.id}" title="选中${g.name}">
               <span class="zone-color" style="background:${state.ink}"></span>
@@ -467,7 +671,94 @@ function zoneSectionHTML() {
             </span>
           </div>`;
         }).join('')}
+        <div class="zone-divider"><span>面部底毛与留白</span></div>
+        <div class="zone-row fur-zone-row${furHidden ? ' hidden-zone' : ''}${furActive ? ' active' : ''}">
+          <button type="button" class="zone-main" data-action="select-fur-mask" title="编辑面部深色毛发的侧边与底部边缘">
+            <span class="zone-color" style="background:${furFill}"></span>
+            <span class="zone-label"><b>面部底毛</b><span>${furEditableCount} 可调点 · 上部固定${furHidden ? ' · 隐藏' : ''}</span></span>
+          </button>
+          <span class="zone-actions">
+            <button type="button" class="icon-btn" data-action="reset-fur-mask" title="恢复默认面部毛发形状" aria-label="恢复默认面部毛发形状"><svg class="i" aria-hidden="true"><use href="#i-reset"/></svg></button>
+            <button type="button" class="icon-btn${furHidden ? ' is-hidden' : ''}" data-action="toggle-fur-hidden" title="${furHidden ? '显示' : '隐藏'}面部底毛" aria-label="${furHidden ? '显示' : '隐藏'}面部底毛"><svg class="i" aria-hidden="true"><use href="#i-eye${furHidden ? '-off' : ''}"/></svg></button>
+          </span>
+        </div>
+        <div class="zone-row ep-zone-row${epHidden ? ' hidden-zone' : ''}${epActive ? ' active' : ''}">
+          <button type="button" class="zone-main" data-action="select-eye-patch" title="编辑眼周留白形状与节点">
+            <span class="zone-color" style="background:${EYE_PATCH_FILL}"></span>
+            <span class="zone-label"><b>眼周留白</b><span>${epNodeCount} 节点 · ${epMirrored ? '双侧镜像' : '单侧独立'}${epHidden ? ' · 隐藏' : ''}</span></span>
+          </button>
+          <span class="zone-actions">
+            <button type="button" class="icon-btn" data-action="reset-eye-patch" title="恢复默认眼周留白形状" aria-label="恢复默认眼周留白形状"><svg class="i" aria-hidden="true"><use href="#i-reset"/></svg></button>
+            <button type="button" class="icon-btn${epHidden ? ' is-hidden' : ''}" data-action="toggle-eye-patch-hidden" title="${epHidden ? '显示' : '隐藏'}眼周留白" aria-label="${epHidden ? '显示' : '隐藏'}眼周留白"><svg class="i" aria-hidden="true"><use href="#i-eye${epHidden ? '-off' : ''}"/></svg></button>
+          </span>
+        </div>
       </div>
+    </div>
+  `;
+}
+
+function furMaskPanelHTML() {
+  const fur = state.furMask;
+  const nodes = fur.nodes;
+  const isMirrored = fur.mirrored !== false;
+  const editableIndices = [];
+  for (let i = 0; i < nodes.length; i++) {
+    if (!isFurNodePinned(fur, i)) editableIndices.push(i);
+  }
+  const selIdx = clamp(
+    state.furMaskSelectedNode,
+    editableIndices[0] ?? 1,
+    editableIndices[editableIndices.length - 1] ?? 1
+  );
+  const node = nodes[selIdx];
+  const isSmooth = node ? node.smooth !== false : true;
+  const centerLocked = isFurNodeCenterLocked(fur, selIdx);
+  const canDelete = editableIndices.length > 2 && !centerLocked;
+
+  const strip = editableIndices
+    .map((idx, order) => {
+      const n = nodes[idx];
+      const active = idx === selIdx;
+      return `<button type="button" class="node-pill${active ? ' active' : ''}${n.smooth === false ? ' corner' : ''}" data-action="select-fur-node" data-node="${idx}" aria-label="选择毛发边缘节点 ${order + 1}" aria-pressed="${active}">${pad2(order + 1)}</button>`;
+    })
+    .join('');
+
+  const posInList = Math.max(0, editableIndices.indexOf(selIdx)) + 1;
+
+  return `
+    <div class="selection-card fur-selection-card">
+      <div class="selection-top">
+        <div class="selection-title">
+          <span class="zone-index fur-badge">FUR</span>
+          <div>
+            <h4>面部底毛 · 边缘编辑</h4>
+            <p>${editableIndices.length} 可调点 · 上部固定连接头顶</p>
+          </div>
+        </div>
+        <div class="selection-actions">
+          <button type="button" class="icon-btn" data-action="reset-fur-mask" title="恢复默认毛发形状" aria-label="恢复默认毛发形状"><svg class="i" aria-hidden="true"><use href="#i-reset"/></svg></button>
+        </div>
+      </div>
+
+      <div class="selection-props">
+        <button type="button" class="prop-pill-btn${isMirrored ? ' active' : ''}" data-action="toggle-fur-mirror" title="切换毛发边缘是否双侧镜像编辑">
+          <svg class="i" aria-hidden="true"><use href="#i-mirror"/></svg>
+          <span>${isMirrored ? '双侧镜像' : '单侧独立'}</span>
+        </button>
+        <span class="badge-muted">禁用缩放 / 旋转</span>
+      </div>
+
+      <div class="node-toolbar-head">
+        <span>边缘点 ${pad2(posInList)} / ${pad2(editableIndices.length)}${centerLocked ? ' · 中轴' : ''}</span>
+        <span class="coord">X ${node ? round(node.x, 1).toFixed(1) : '—'} · Y ${node ? round(node.y, 1).toFixed(1) : '—'}</span>
+      </div>
+      <div class="node-strip">${strip}</div>
+      <div class="node-actions">
+        <button type="button" class="mini-action${isSmooth ? ' active' : ''}" data-action="toggle-fur-smooth" ${centerLocked ? 'disabled' : ''} title="切换平滑/尖角"><svg class="i" aria-hidden="true"><use href="#i-node"/></svg>${isSmooth ? '转尖角' : '转平滑'}</button>
+        <button type="button" class="mini-action" data-action="insert-fur-node" title="在当前边缘节点后插入新点"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>加点</button>
+        <button type="button" class="mini-action danger" data-action="delete-fur-node" ${canDelete ? '' : 'disabled'} title="删除当前边缘节点"><svg class="i" aria-hidden="true"><use href="#i-minus"/></svg>删点</button>
+      </div>
+      <p class="hint-text">上部固定连接头顶；拖拽侧边与底部节点/切线手柄可修改毛发轮廓，双击蓝色边缘可加点（不可缩放或旋转）。</p>
     </div>
   `;
 }
@@ -534,10 +825,67 @@ function selectionPanelHTML(mark) {
   `;
 }
 
+function eyePatchPanelHTML(shape) {
+  const node = getSelectedEyePatchNode(shape);
+  const nodeCount = shape.nodes.length;
+  const isSmooth = node ? node.smooth !== false : true;
+  const isMirrored = shape.mirrored !== false;
+  const selected = state.eyePatchSelectedNode;
+  const strip = shape.nodes
+    .map(
+      (n, i) =>
+        `<button type="button" class="node-pill${i === selected ? ' active' : ''}${n.smooth === false ? ' corner' : ''}" data-action="select-eye-patch-node" data-node="${i}" aria-label="选择眼周留白节点 ${i + 1}" aria-pressed="${i === selected}">${pad2(i + 1)}</button>`
+    )
+    .join('');
+
+  return `
+    <div class="selection-card ep-selection-card">
+      <div class="selection-top">
+        <div class="selection-title">
+          <span class="zone-index ep-badge">EYE</span>
+          <div>
+            <h4>眼周留白${state.eyePatch.shapes.length > 1 ? (shape.id === 'ep1' ? ' · 右眼' : ' · 左眼') : ''}</h4>
+            <p>${nodeCount} 节点 · ${isMirrored ? '双侧镜像' : '单侧独立'}</p>
+          </div>
+        </div>
+        <div class="selection-actions">
+          <button type="button" class="icon-btn" data-action="reset-eye-patch" title="恢复默认眼周留白形状" aria-label="恢复默认眼周留白形状"><svg class="i" aria-hidden="true"><use href="#i-reset"/></svg></button>
+        </div>
+      </div>
+
+      <div class="selection-props">
+        <button type="button" class="prop-pill-btn${isMirrored ? ' active' : ''}" data-action="toggle-eye-patch-mirror" title="切换眼周留白是否双侧镜像">
+          <svg class="i" aria-hidden="true"><use href="#i-mirror"/></svg>
+          <span>${isMirrored ? '双侧镜像' : '单侧独立'}</span>
+        </button>
+        <span class="badge-muted">独立留白图层</span>
+      </div>
+
+      <div class="node-toolbar-head">
+        <span>节点 ${pad2(selected + 1)} / ${pad2(nodeCount)}</span>
+        <span class="coord">X ${node ? round(node.x, 1).toFixed(1) : '—'} · Y ${node ? round(node.y, 1).toFixed(1) : '—'}</span>
+      </div>
+      <div class="node-strip">${strip}</div>
+      <div class="node-actions">
+        <button type="button" class="mini-action${isSmooth ? ' active' : ''}" data-action="toggle-eye-patch-smooth" title="切换平滑/尖角"><svg class="i" aria-hidden="true"><use href="#i-node"/></svg>${isSmooth ? '转尖角' : '转平滑'}</button>
+        <button type="button" class="mini-action" data-action="insert-eye-patch-node" title="在当前节点后插入节点"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>加点</button>
+        <button type="button" class="mini-action danger" data-action="delete-eye-patch-node" ${nodeCount <= 3 ? 'disabled' : ''} title="删除当前节点"><svg class="i" aria-hidden="true"><use href="#i-minus"/></svg>删点</button>
+      </div>
+      <p class="hint-text">拖拽留白区域可移动，支持旋转/缩放按钮、节点与切线拖拽，双击边缘加点。</p>
+    </div>
+  `;
+}
+
 export function renderMarkPanel() {
   const mark = getSelectedMark();
+  const eyePatchShape = getSelectedEyePatch();
   if (mark && !mark.nodes.length) state.selectedId = null;
-  els.markPanelContent.innerHTML = `${selectionPanelHTML(mark)}${zoneSectionHTML()}
+  const topCard = state.furMaskSelected
+    ? furMaskPanelHTML()
+    : eyePatchShape
+      ? eyePatchPanelHTML(eyePatchShape)
+      : selectionPanelHTML(mark);
+  els.markPanelContent.innerHTML = `${topCard}${zoneSectionHTML()}
     <div class="inspector-section">
       <div class="inspector-heading"><h3>快捷键</h3></div>
       <div class="shortcut-grid">
@@ -654,6 +1002,15 @@ export function renderExportPanel() {
   const hasAsymmetric = visibleMarks().some(m => m.mirrored === false);
   const symLabel = hasAsymmetric ? '混合' : '2×';
 
+  const exportSummaryLabel =
+    state.exportScope === 'full'
+      ? state.exportIncludeFur
+        ? '完整画作'
+        : '完整（不含毛发）'
+      : state.exportIncludeFur
+        ? '面纹 + 深色毛发'
+        : '仅面纹';
+
   els.exportPanelContent.innerHTML = `
     <div class="inspector-section" style="margin-top:0;padding-top:0;border-top:0">
       <div class="inspector-heading">
@@ -667,14 +1024,14 @@ export function renderExportPanel() {
       <button type="button" class="import-dropzone" data-import-trigger="file" style="width:100%">
         <svg class="i" aria-hidden="true"><use href="#i-upload"/></svg>
         <b>点击选择或拖放 .svg 文件</b>
-        <small>支持本工坊导出文件与外部矢量路径</small>
+        <small>支持导入面纹、深色毛发形状与眼周留白</small>
       </button>
     </div>
 
     <div class="inspector-section">
       <div class="inspector-heading">
         <h3>导出 SVG</h3>
-        <span class="side-note">${state.exportScope === 'full' ? '完整画作' : '仅面纹'}</span>
+        <span class="side-note">${exportSummaryLabel}</span>
       </div>
       <div class="stats-grid">
         <div class="stat-cell"><b>${counts.strokes}</b><span>总笔数</span></div>
@@ -687,6 +1044,14 @@ export function renderExportPanel() {
         <label><input type="radio" name="exportScope" value="marks" ${state.exportScope === 'marks' ? 'checked' : ''}/><span><svg class="i" aria-hidden="true"><use href="#i-curve"/></svg>仅面纹</span></label>
       </div>
 
+      <label class="switch-row" for="exportFurToggle" style="margin-bottom:8px">
+        <div class="switch-copy">
+          <b>包含深色毛发形状</b>
+          <small>导出面部深色毛发与眼周留白矢量（可再次导入编辑）</small>
+        </div>
+        <span class="switch"><input type="checkbox" id="exportFurToggle" ${state.exportIncludeFur ? 'checked' : ''}/><span class="track"></span></span>
+      </label>
+
       <label class="switch-row" for="exportBgToggle" style="margin-bottom:12px">
         <div class="switch-copy">
           <b>包含画布底色</b>
@@ -698,7 +1063,7 @@ export function renderExportPanel() {
       <div class="export-meta">
         <div><span>当前预设</span><b>${preset.name} (${preset.en})</b></div>
         <div><span>生成种子</span><b>#${escapeHTML(state.seed.toUpperCase())}</b></div>
-        <div><span>镜面模式</span><b>${state.mirrorMode ? '开启' : '关闭'}</b></div>
+        <div><span>深色毛发</span><b>${state.exportIncludeFur ? '包含（可回导）' : '不包含'}</b></div>
         <div><span>输出尺寸</span><b>1080 × 1350 · SVG</b></div>
       </div>
 
@@ -707,7 +1072,7 @@ export function renderExportPanel() {
         <button type="button" class="btn btn-primary" data-export="download"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg>下载 SVG</button>
       </div>
 
-      <p class="hint-text">完整模式会自动内嵌底图与前景遮罩，下载后可离线独立打开；仅面纹模式保留纯贝塞尔路径与轮廓裁剪。</p>
+      <p class="hint-text">开启「包含深色毛发形状」后，无论完整画作或仅面纹导出均会保留深色毛发与眼周留白矢量，重新导入可无损继续编辑；关闭则仅导出纯面纹路径。</p>
     </div>
   `;
 }

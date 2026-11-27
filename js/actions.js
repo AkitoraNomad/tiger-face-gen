@@ -6,16 +6,26 @@ import { EYE_TONES, GROUPS, GROUP_MAP, MOTIFS, PALETTES, PRESETS } from './confi
 import { clamp, escapeHTML, hashSeed, makeRandomSeed, mulberry32, normalizeSeed } from './utils.js';
 import {
   bestHandleNodeIndex,
+  cloneFurMask,
   cloneMark,
   copyNode,
+  expandMirroredFurNodes,
   inferZoneFromNodes,
+  isFurNodeCenterLocked,
+  isFurNodePinned,
   mirrorNodes,
+  splitFurEdgeSegment,
   splitNodeSegment
 } from './geometry.js';
 import {
+  cloneEyePatch,
+  createDefaultEyePatch,
+  createDefaultFurMask,
   designSnapshot,
   els,
   getPreset,
+  getSelectedEyePatch,
+  getSelectedEyePatchNode,
   getSelectedMark,
   getSelectedNode,
   history,
@@ -29,6 +39,8 @@ import { buildGeneratedMarks, generateForehead, makeExtraMark, numberMarks } fro
 import { parseSvgText } from './importer.js';
 import {
   renderConstraintChips,
+  renderEyePatch,
+  renderFurMask,
   renderHeaderStats,
   renderMarkPanel,
   renderMarks,
@@ -50,6 +62,8 @@ export function pushHistory(snapshot = designSnapshot()) {
 
 export function refreshAll({ animate = false, redrawStatic = false } = {}) {
   if (redrawStatic) renderStaticFace();
+  renderFurMask();
+  renderEyePatch();
   renderMarks({ animate });
   renderSelectionOverlay();
   renderUI();
@@ -57,6 +71,8 @@ export function refreshAll({ animate = false, redrawStatic = false } = {}) {
 
 export function refreshAfterStateRestore() {
   renderStaticFace();
+  renderFurMask();
+  renderEyePatch();
   renderMarks({ animate: false });
   state.selectedNode = clamp(state.selectedNode, 0, (getSelectedMark()?.nodes.length || 1) - 1);
   renderSelectionOverlay();
@@ -113,6 +129,8 @@ export function clearAllMarks() {
   state.lockedGroups = [];
   state.selectedId = null;
   state.selectedNode = 0;
+  state.furMaskSelected = false;
+  state.eyePatchSelectedId = null;
   state.seed = 'BLANK';
   if (state.tool === 'select') state.tool = 'brush';
   renderMarks({ animate: false });
@@ -124,53 +142,74 @@ export function clearAllMarks() {
 export function importSvgText(svgText, { mode = state.importMode, fileName = '' } = {}) {
   try {
     const parsed = parseSvgText(svgText);
-    if (!parsed.marks.length) {
-      showToast('<b>未识别到有效矢量路径</b> <span class="mono">请确认 SVG 包含 path/polygon/ellipse/rect</span>', 3000);
+    const hasFur = Boolean(parsed.furMask);
+    const hasEyePatch = Boolean(parsed.eyePatch);
+    if (!parsed.marks.length && !hasFur && !hasEyePatch) {
+      showToast('<b>未识别到有效矢量路径</b> <span class="mono">请确认 SVG 包含面纹或毛发路径</span>', 3000);
       return false;
     }
     pushHistory();
 
-    if (mode === 'append') {
-      const merged = [...state.marks];
-      for (const m of parsed.marks) {
-        merged.push({
-          id: nextMarkId(merged),
+    if (parsed.marks.length || (mode === 'replace' && parsed.isStudioExport)) {
+      if (mode === 'append') {
+        const merged = [...state.marks];
+        for (const m of parsed.marks) {
+          merged.push({
+            id: nextMarkId(merged),
+            groupId: m.groupId,
+            mirrored: m.mirrored,
+            nodes: m.nodes.map(copyNode)
+          });
+        }
+        const ordered = [];
+        for (const g of GROUPS) ordered.push(...merged.filter(m => m.groupId === g.id));
+        state.marks = ordered;
+        state.hiddenGroups = state.hiddenGroups.filter(
+          gid => !parsed.marks.some(m => m.groupId === gid)
+        );
+      } else {
+        const fresh = parsed.marks.map(m => ({
+          id: '',
           groupId: m.groupId,
           mirrored: m.mirrored,
           nodes: m.nodes.map(copyNode)
-        });
+        }));
+        numberMarks(fresh);
+        state.marks = fresh;
+        state.hiddenGroups = [];
+        state.lockedGroups = [];
+        if (parsed.ink) state.ink = parsed.ink;
+        if (parsed.motif && MOTIFS.some(m => m.id === parsed.motif)) state.motif = parsed.motif;
+        state.seed = parsed.seed ? normalizeSeed(parsed.seed) : 'IMPORT';
       }
-      const ordered = [];
-      for (const g of GROUPS) ordered.push(...merged.filter(m => m.groupId === g.id));
-      state.marks = ordered;
-      state.hiddenGroups = state.hiddenGroups.filter(
-        gid => !parsed.marks.some(m => m.groupId === gid)
-      );
-    } else {
-      const fresh = parsed.marks.map(m => ({
-        id: '',
-        groupId: m.groupId,
-        mirrored: m.mirrored,
-        nodes: m.nodes.map(copyNode)
-      }));
-      numberMarks(fresh);
-      state.marks = fresh;
-      state.hiddenGroups = [];
-      state.lockedGroups = [];
-      if (parsed.ink) state.ink = parsed.ink;
-      if (parsed.motif && MOTIFS.some(m => m.id === parsed.motif)) state.motif = parsed.motif;
-      state.seed = parsed.seed ? normalizeSeed(parsed.seed) : 'IMPORT';
+    }
+
+    if (hasFur) {
+      state.furMask = cloneFurMask(parsed.furMask);
+      state.furMaskSelectedNode = 1;
+    }
+    if (hasEyePatch) {
+      state.eyePatch = cloneEyePatch(parsed.eyePatch);
+      state.eyePatchSelectedNode = 0;
     }
 
     state.tool = 'select';
     state.selectedId = null;
     state.selectedNode = 0;
+    state.furMaskSelected = false;
+    state.eyePatchSelectedId = null;
+    renderFurMask();
+    renderEyePatch();
     renderMarks({ animate: true });
     renderSelectionOverlay();
     renderUI();
     const label = fileName ? escapeHTML(fileName) : parsed.isStudioExport ? '工坊矢量' : '外部 SVG';
+    const parts = [];
+    if (parsed.marks.length) parts.push(`${parsed.marks.length} 条面纹`);
+    if (hasFur) parts.push('含深色毛发');
+    if (hasEyePatch) parts.push('含眼周留白');
     showToast(
-      `<b>已导入 ${label}</b> <span class="mono">${parsed.marks.length} 条路径 · ${mode === 'append' ? '已叠加' : '已替换'}</span>`,
+      `<b>已导入 ${label}</b> <span class="mono">${parts.join(' · ')} · ${mode === 'append' ? '已叠加' : '已替换'}</span>`,
       2800
     );
     return true;
@@ -206,6 +245,8 @@ export function addCustomMark(nodes, { groupId = null, mirrored = state.mirrorMo
   state.marks = ordered;
   state.selectedId = mark.id;
   state.selectedNode = bestHandleNodeIndex(mark);
+  state.furMaskSelected = false;
+  state.eyePatchSelectedId = null;
   renderMarks({ animate: false });
   renderSelectionOverlay();
   renderUI();
@@ -342,6 +383,8 @@ export function applyPreset(presetId, { record = true, animate = true, notify = 
   state.lockedGroups = [];
   state.selectedId = null;
   state.selectedNode = 0;
+  state.furMaskSelected = false;
+  state.eyePatchSelectedId = null;
   els.constraintToggle.checked = true;
   state.marks = buildGeneratedMarks({
     seed: preset.seed,
@@ -350,6 +393,7 @@ export function applyPreset(presetId, { record = true, animate = true, notify = 
     preserveLocks: false
   }).map(m => ({ ...m, mirrored: true }));
   renderStaticFace();
+  renderFurMask();
   renderMarks({ animate });
   renderSelectionOverlay();
   renderUI();
@@ -415,7 +459,9 @@ export function resetLookToPreset() {
   state.marks = all;
   state.selectedId = null;
   state.selectedNode = 0;
+  state.furMaskSelected = false;
   renderStaticFace();
+  renderFurMask();
   renderMarks({ animate: false });
   renderSelectionOverlay();
   renderUI();
@@ -437,6 +483,8 @@ export function addMarkToGroup(groupId) {
   state.tool = 'select';
   state.selectedId = mark.id;
   state.selectedNode = bestHandleNodeIndex(mark);
+  state.furMaskSelected = false;
+  state.eyePatchSelectedId = null;
   showTab('mark');
   renderMarks({ animate: false });
   renderSelectionOverlay();
@@ -572,6 +620,8 @@ export function selectMarkById(id, { tab = false, node = null } = {}) {
   state.selectedId = mark.id;
   state.selectedNode =
     node == null ? bestHandleNodeIndex(mark) : clamp(node, 0, mark.nodes.length - 1);
+  state.furMaskSelected = false;
+  state.eyePatchSelectedId = null;
   if (tab) showTab('mark');
   updateToolUI();
   renderSelectionOverlay();
@@ -620,6 +670,7 @@ export function setPalette(nextId) {
   state.ink = palette.ink;
   state.eyeTone = palette.eyeTone;
   renderStaticFace();
+  renderFurMask();
   renderMarks({ animate: false });
   renderSelectionOverlay();
   renderUI();
@@ -643,4 +694,350 @@ export function setEyeTone(tone) {
   renderStaticFace();
   renderUI();
   showToast(`<b>瞳色 · ${EYE_TONES[tone].name}</b> <span class="mono">IRIS TONE</span>`);
+}
+
+/* ---------------- Facial Orange Fur Mask Layer Actions ---------------- */
+export function selectFurMask({ tab = false, node = null } = {}) {
+  if (state.furMask.visible === false) {
+    pushHistory();
+    state.furMask.visible = true;
+    renderFurMask();
+  }
+  state.tool = 'select';
+  state.selectedId = null;
+  state.eyePatchSelectedId = null;
+  state.furMaskSelected = true;
+  const maxEditable =
+    state.furMask.mirrored !== false
+      ? state.furMask.nodes.length - 1
+      : state.furMask.nodes.length - 2;
+  if (node != null) {
+    state.furMaskSelectedNode = clamp(node, 1, Math.max(1, maxEditable));
+  } else {
+    state.furMaskSelectedNode = clamp(state.furMaskSelectedNode || 1, 1, Math.max(1, maxEditable));
+  }
+  if (tab) showTab('mark');
+  updateToolUI();
+  renderSelectionOverlay();
+  renderMarkPanel();
+}
+
+export function toggleFurMaskHidden() {
+  pushHistory();
+  state.furMask.visible = state.furMask.visible === false;
+  if (!state.furMask.visible) state.furMaskSelected = false;
+  renderFurMask();
+  renderSelectionOverlay();
+  renderUI();
+  showToast(
+    `<b>${state.furMask.visible ? '已显示' : '已隐藏'}「面部底毛」</b> <span class="mono">独立底毛图层</span>`
+  );
+}
+
+export function resetFurMask() {
+  pushHistory();
+  const wasVisible = state.furMask.visible !== false;
+  state.furMask = createDefaultFurMask();
+  state.furMask.visible = wasVisible;
+  state.furMaskSelectedNode = 1;
+  renderFurMask();
+  renderSelectionOverlay();
+  renderUI();
+  showToast('<b>面部底毛已恢复默认形状</b> <span class="mono">DEFAULT FUR EDGE</span>');
+}
+
+/* Convert mirrored right-half fur edge into full independent left+right edge
+   when editing with Mirror Mode OFF (preserving exact geometry & node mapping). */
+export function splitFurMaskForSingleSide(draggedSide) {
+  const fur = state.furMask;
+  if (!fur || fur.mirrored === false) return { nodeIndex: state.furMaskSelectedNode, mirroredCoord: false };
+  const halfLen = fur.nodes.length;
+  const expanded = expandMirroredFurNodes(fur.nodes);
+  fur.nodes = expanded;
+  fur.mirrored = false;
+  let mappedIndex = state.furMaskSelectedNode;
+  if (draggedSide === 'mirror' && mappedIndex < halfLen - 1) {
+    mappedIndex = expanded.length - 1 - mappedIndex;
+  }
+  state.furMaskSelectedNode = clamp(mappedIndex, 1, expanded.length - 2);
+  renderFurMask();
+  return { nodeIndex: state.furMaskSelectedNode, mirroredCoord: false };
+}
+
+export function toggleFurMaskMirror() {
+  const fur = state.furMask;
+  pushHistory();
+  if (fur.mirrored !== false) {
+    fur.nodes = expandMirroredFurNodes(fur.nodes);
+    fur.mirrored = false;
+    state.furMaskSelectedNode = clamp(state.furMaskSelectedNode, 1, fur.nodes.length - 2);
+    showToast('<b>面部底毛已转为单侧独立编辑</b> <span class="mono">左右边缘可分别调整</span>');
+  } else {
+    // Re-symmetrize from the right half (nodes[0] down to the node closest to centerline x=320)
+    const nodes = fur.nodes;
+    let midIdx = Math.floor(nodes.length / 2);
+    let bestDx = Infinity;
+    for (let i = 1; i < nodes.length - 1; i++) {
+      const dx = Math.abs(nodes[i].x - 320);
+      if (dx < bestDx) {
+        bestDx = dx;
+        midIdx = i;
+      }
+    }
+    const rightHalf = nodes.slice(0, midIdx + 1).map(copyNode);
+    const center = rightHalf[rightHalf.length - 1];
+    center.x = 320;
+    center.hOut = { x: 0, y: 0 };
+    fur.nodes = rightHalf;
+    fur.mirrored = true;
+    state.furMaskSelectedNode = clamp(state.furMaskSelectedNode, 1, rightHalf.length - 1);
+    showToast('<b>面部底毛已恢复双侧镜像</b> <span class="mono">以右侧轮廓对称同步</span>');
+  }
+  renderFurMask();
+  renderSelectionOverlay();
+  renderUI();
+}
+
+export function selectFurNode(index) {
+  const fur = state.furMask;
+  if (!fur || isFurNodePinned(fur, index)) return;
+  state.furMaskSelected = true;
+  state.selectedId = null;
+  state.furMaskSelectedNode = clamp(index, 1, fur.nodes.length - 1);
+  renderSelectionOverlay();
+  renderMarkPanel();
+}
+
+export function toggleFurNodeSmooth() {
+  const fur = state.furMask;
+  const idx = state.furMaskSelectedNode;
+  const node = fur.nodes[idx];
+  if (!node || isFurNodePinned(fur, idx) || isFurNodeCenterLocked(fur, idx)) return;
+  pushHistory();
+  node.smooth = node.smooth === false;
+  if (node.smooth) {
+    const inLen = Math.hypot(node.hIn.x, node.hIn.y);
+    const outLen = Math.hypot(node.hOut.x, node.hOut.y);
+    if (outLen > 0.4) {
+      const len = Math.max(4, inLen || outLen * 0.85);
+      node.hIn = { x: (-node.hOut.x / outLen) * len, y: (-node.hOut.y / outLen) * len };
+    } else if (inLen > 0.4) {
+      const len = Math.max(4, outLen || inLen * 0.85);
+      node.hOut = { x: (-node.hIn.x / inLen) * len, y: (-node.hIn.y / inLen) * len };
+    } else {
+      const prev = fur.nodes[idx - 1];
+      const next = fur.nodes[idx + 1];
+      if (prev && next) {
+        const tx = (next.x - prev.x) / 6;
+        const ty = (next.y - prev.y) / 6;
+        node.hIn = { x: -tx, y: -ty };
+        node.hOut = { x: tx, y: ty };
+      }
+    }
+  }
+  renderFurMask();
+  renderSelectionOverlay();
+  renderUI();
+  showToast(`<b>边缘节点已切换为${node.smooth ? '平滑' : '尖角'}</b>`);
+}
+
+export function insertFurNodeAfterSelected() {
+  const fur = state.furMask;
+  const idx = state.furMaskSelectedNode;
+  // If on the last node (center node), insert on the segment BEFORE it so it stays inside the editable chain
+  const seg = idx >= fur.nodes.length - 1 ? fur.nodes.length - 2 : idx;
+  if (seg < 0) return;
+  pushHistory();
+  const newIndex = splitFurEdgeSegment(fur, seg, 0.5);
+  state.furMaskSelectedNode = newIndex;
+  renderFurMask();
+  renderSelectionOverlay();
+  renderUI();
+  showToast('<b>已在毛发边缘插入节点</b> <span class="mono">曲线形状保持不变</span>');
+}
+
+export function deleteSelectedFurNode() {
+  const fur = state.furMask;
+  const idx = state.furMaskSelectedNode;
+  if (isFurNodePinned(fur, idx) || isFurNodeCenterLocked(fur, idx)) {
+    showToast('<b>该端点不可删除</b> <span class="mono">仅可删除侧边与底部中间节点</span>');
+    return;
+  }
+  const minCount = fur.mirrored !== false ? 4 : 5;
+  if (fur.nodes.length <= minCount) {
+    showToast('<b>至少保留基本轮廓节点</b>');
+    return;
+  }
+  pushHistory();
+  fur.nodes.splice(idx, 1);
+  const maxEditable = fur.mirrored !== false ? fur.nodes.length - 1 : fur.nodes.length - 2;
+  state.furMaskSelectedNode = clamp(idx, 1, Math.max(1, maxEditable));
+  renderFurMask();
+  renderSelectionOverlay();
+  renderUI();
+  showToast('<b>已删除毛发边缘节点</b>');
+}
+
+/* ---------------- Eye-Ring White Patch Layer Actions ---------------- */
+export function selectEyePatch({ id = null, tab = false, node = null } = {}) {
+  if (state.eyePatch.visible === false) {
+    pushHistory();
+    state.eyePatch.visible = true;
+    renderEyePatch();
+  }
+  const shape =
+    (id && state.eyePatch.shapes.find(s => s.id === id)) || state.eyePatch.shapes[0];
+  if (!shape) return;
+  state.tool = 'select';
+  state.selectedId = null;
+  state.furMaskSelected = false;
+  state.eyePatchSelectedId = shape.id;
+  state.eyePatchSelectedNode =
+    node == null ? bestHandleNodeIndex(shape) : clamp(node, 0, shape.nodes.length - 1);
+  if (tab) showTab('mark');
+  updateToolUI();
+  renderSelectionOverlay();
+  renderMarkPanel();
+}
+
+export function toggleEyePatchHidden() {
+  pushHistory();
+  state.eyePatch.visible = state.eyePatch.visible === false;
+  if (!state.eyePatch.visible) state.eyePatchSelectedId = null;
+  renderEyePatch();
+  renderSelectionOverlay();
+  renderUI();
+  showToast(
+    `<b>${state.eyePatch.visible ? '已显示' : '已隐藏'}「眼周留白」</b> <span class="mono">独立留白图层</span>`
+  );
+}
+
+export function resetEyePatch() {
+  pushHistory();
+  const wasVisible = state.eyePatch.visible !== false;
+  const wasSelected = Boolean(state.eyePatchSelectedId);
+  state.eyePatch = createDefaultEyePatch();
+  state.eyePatch.visible = wasVisible;
+  state.eyePatchSelectedId = wasSelected ? 'ep1' : null;
+  state.eyePatchSelectedNode = 0;
+  renderEyePatch();
+  renderSelectionOverlay();
+  renderUI();
+  showToast('<b>眼周留白已恢复默认形状</b> <span class="mono">DEFAULT EYE PATCH</span>');
+}
+
+export function splitEyePatchForSide(shape, draggedSide) {
+  if (!shape || shape.mirrored === false) return shape;
+  const originalNodes = shape.nodes.map(copyNode);
+  const mirroredCopyNodes = mirrorNodes(originalNodes);
+  shape.mirrored = false;
+  const sibling = {
+    id: 'ep2',
+    mirrored: false,
+    nodes: mirroredCopyNodes
+  };
+  state.eyePatch.shapes = [shape, sibling];
+  const active = draggedSide === 'mirror' ? sibling : shape;
+  state.eyePatchSelectedId = active.id;
+  if (draggedSide === 'mirror') {
+    state.eyePatchSelectedNode = clamp(
+      active.nodes.length - 1 - state.eyePatchSelectedNode,
+      0,
+      active.nodes.length - 1
+    );
+  }
+  renderEyePatch();
+  return active;
+}
+
+export function toggleEyePatchMirror() {
+  const shape = getSelectedEyePatch();
+  if (!shape) return;
+  pushHistory();
+  if (shape.mirrored !== false) {
+    splitEyePatchForSide(shape, 'right');
+    showToast('<b>眼周留白已转为单侧独立</b> <span class="mono">左右眼可分别编辑</span>');
+  } else {
+    // Re-mirror using the currently selected eye patch
+    const isLeftSide = shape.nodes.reduce((s, n) => s + n.x, 0) / shape.nodes.length < 320;
+    const rightNodes = isLeftSide ? mirrorNodes(shape.nodes) : shape.nodes.map(copyNode);
+    state.eyePatch.shapes = [{ id: 'ep1', mirrored: true, nodes: rightNodes }];
+    state.eyePatchSelectedId = 'ep1';
+    state.eyePatchSelectedNode = clamp(state.eyePatchSelectedNode, 0, rightNodes.length - 1);
+    showToast('<b>眼周留白已恢复双侧镜像</b> <span class="mono">BILATERAL</span>');
+  }
+  renderEyePatch();
+  renderSelectionOverlay();
+  renderUI();
+}
+
+export function selectEyePatchNode(index) {
+  const shape = getSelectedEyePatch();
+  if (!shape) return;
+  state.eyePatchSelectedNode = clamp(index, 0, shape.nodes.length - 1);
+  renderSelectionOverlay();
+  renderMarkPanel();
+}
+
+export function toggleEyePatchNodeSmooth() {
+  const shape = getSelectedEyePatch();
+  const node = getSelectedEyePatchNode(shape);
+  if (!shape || !node) return;
+  pushHistory();
+  node.smooth = node.smooth === false;
+  if (node.smooth) {
+    const inLen = Math.hypot(node.hIn.x, node.hIn.y);
+    const outLen = Math.hypot(node.hOut.x, node.hOut.y);
+    if (outLen > 0.4) {
+      const len = Math.max(4, inLen || outLen * 0.85);
+      node.hIn = { x: (-node.hOut.x / outLen) * len, y: (-node.hOut.y / outLen) * len };
+    } else if (inLen > 0.4) {
+      const len = Math.max(4, outLen || inLen * 0.85);
+      node.hOut = { x: (-node.hIn.x / inLen) * len, y: (-node.hIn.y / inLen) * len };
+    } else {
+      const n = shape.nodes;
+      const idx = n.indexOf(node);
+      const prev = n[(idx - 1 + n.length) % n.length];
+      const next = n[(idx + 1) % n.length];
+      const tx = (next.x - prev.x) / 6;
+      const ty = (next.y - prev.y) / 6;
+      node.hIn = { x: -tx, y: -ty };
+      node.hOut = { x: tx, y: ty };
+    }
+  }
+  renderEyePatch();
+  renderSelectionOverlay();
+  renderUI();
+  showToast(`<b>眼周节点已切换为${node.smooth ? '平滑' : '尖角'}</b>`);
+}
+
+export function insertEyePatchNodeAfterSelected() {
+  const shape = getSelectedEyePatch();
+  if (!shape) return;
+  pushHistory();
+  const seg = state.eyePatchSelectedNode % shape.nodes.length;
+  const newIndex = splitNodeSegment(shape, seg, 0.5);
+  state.eyePatchSelectedNode = newIndex;
+  renderEyePatch();
+  renderSelectionOverlay();
+  renderUI();
+  showToast('<b>已在眼周留白插入节点</b> <span class="mono">曲线形状保持不变</span>');
+}
+
+export function deleteSelectedEyePatchNode() {
+  const shape = getSelectedEyePatch();
+  const node = getSelectedEyePatchNode(shape);
+  if (!shape || !node) return;
+  if (shape.nodes.length <= 3) {
+    showToast('<b>至少保留 3 个节点</b> <span class="mono">否则无法形成闭合轮廓</span>');
+    return;
+  }
+  pushHistory();
+  const removedAt = state.eyePatchSelectedNode;
+  shape.nodes.splice(removedAt, 1);
+  state.eyePatchSelectedNode = Math.min(removedAt, shape.nodes.length - 1);
+  renderEyePatch();
+  renderSelectionOverlay();
+  renderUI();
+  showToast('<b>已删除眼周留白节点</b>');
 }

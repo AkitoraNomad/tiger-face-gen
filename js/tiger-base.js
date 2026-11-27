@@ -27,6 +27,33 @@ function mixRgb(a, b, t) {
   ];
 }
 
+function rgbToHex([r, g, b]) {
+  return '#' + [r, g, b].map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join('');
+}
+
+/* Exact fill color for the editable facial fur vector layer, matching
+   the raster neck/ear fur color produced by recolorBuffer() for every palette. */
+export function getFurMaskFill(paletteId) {
+  const palette = PALETTES[paletteId] || PALETTES.bengal;
+  if (palette.id === 'bengal') return '#d46f18';
+  const r = 212;
+  const g = 111;
+  const b = 23;
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  const t = clamp((lum - 0.34) / 0.42, 0, 1);
+  const furLight = hexToRgb(palette.furLight);
+  const furMid = hexToRgb(palette.fur);
+  const furDark = hexToRgb(palette.furDark);
+  const mapped =
+    t < 0.5 ? mixRgb(furDark, furMid, t * 2) : mixRgb(furMid, furLight, (t - 0.5) * 2);
+  const weight = clamp((r - b - 68) / 42, 0, 1);
+  return rgbToHex([
+    r + (mapped[0] - r) * weight,
+    g + (mapped[1] - g) * weight,
+    b + (mapped[2] - b) * weight
+  ]);
+}
+
 function loadImage(src) {
   return new Promise((resolve, reject) => {
     const img = new Image();

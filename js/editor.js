@@ -13,21 +13,29 @@ import {
   buildBrushStroke,
   buildPath,
   buildShapeNodes,
+  closestPointOnFurEdge,
   closestPointOnMark,
   copyNode,
+  isFurNodeCenterLocked,
+  isFurNodePinned,
   markBounds,
   nearestNodeIndex,
+  splitFurEdgeSegment,
   splitNodeSegment
 } from './geometry.js';
 import {
   designSnapshot,
   els,
+  getSelectedEyePatch,
+  getSelectedEyePatchNode,
   getSelectedMark,
   getSelectedNode,
   history,
   state
 } from './state.js';
 import {
+  renderEyePatch,
+  renderFurMask,
   renderMarkPanel,
   renderMarks,
   renderSelectionOverlay,
@@ -35,6 +43,8 @@ import {
   renderUI,
   showTab,
   showToast,
+  updateEyePatchDom,
+  updateFurMaskDom,
   updateHistoryUI,
   updateMarkPathDom,
   updateViewportTransform
@@ -42,6 +52,9 @@ import {
 import {
   addCustomMark,
   pushHistory,
+  selectFurMask,
+  splitEyePatchForSide,
+  splitFurMaskForSingleSide,
   splitMirroredMarkForSide
 } from './actions.js';
 
@@ -64,7 +77,12 @@ export function setPanMode(active) {
 }
 
 function syncZoomOverlays() {
-  if (state.selectedId && state.tool === 'select') renderSelectionOverlay();
+  if (
+    (state.selectedId || state.furMaskSelected || state.eyePatchSelectedId) &&
+    state.tool === 'select'
+  ) {
+    renderSelectionOverlay();
+  }
   if (penDraft && penDraft.nodes.length) renderPenDraft();
 }
 
@@ -445,26 +463,34 @@ function onPenUp() {
 }
 
 /* ---------------- Select & Node Editing (V) ---------------- */
-function startPointerDrag(evt, { type, mark, nodeIndex = 0, handle = null, mirrored }) {
+function startPointerDrag(
+  evt,
+  { type, mark = null, targetKind = 'mark', nodeIndex = 0, handle = null, mirrored }
+) {
   try {
     els.faceSvg.setPointerCapture(evt.pointerId);
   } catch (err) {
     // Pointer capture is optional.
   }
   const pointer = canonicalPointFromEvent(evt, mirrored);
+  const isFurDrag = type === 'fur-node' || type === 'fur-handle';
   const startNodes =
-    type === 'mark' || type === 'rotate' || type === 'scale'
+    !isFurDrag && (type === 'mark' || type === 'rotate' || type === 'scale') && mark
       ? mark.nodes.map(copyNode)
       : null;
   const startBounds = startNodes ? markBounds(startNodes) : null;
+  const sourceNode = isFurDrag
+    ? state.furMask.nodes[nodeIndex]
+    : mark?.nodes[nodeIndex];
   dragState = {
     type,
-    markId: mark.id,
+    targetKind,
+    markId: mark ? mark.id : null,
     nodeIndex,
     handle,
     mirrored,
     pointer,
-    startNode: mark.nodes[nodeIndex] ? copyNode(mark.nodes[nodeIndex]) : null,
+    startNode: sourceNode ? copyNode(sourceNode) : null,
     startNodes,
     startBounds,
     startAngle: startBounds
@@ -483,15 +509,29 @@ function startPointerDrag(evt, { type, mark, nodeIndex = 0, handle = null, mirro
   window.addEventListener('pointercancel', onPointerUp, { once: true });
 }
 
-function prepareMarkForEdit(mark, side) {
-  // If Mirror Mode is OFF and user edits a mirrored mark, split into two independent halves
-  // right before drag begins (captured by dragState.snapshot for seamless Ctrl+Z undo!).
-  if (!state.mirrorMode && mark.mirrored !== false) {
+function resolveEditableShape(el) {
+  if (!el) return null;
+  if (el.dataset.eyePatchId) {
+    const shape = state.eyePatch.shapes.find(s => s.id === el.dataset.eyePatchId);
+    return shape ? { targetKind: 'eye-patch', shape } : null;
+  }
+  if (el.dataset.markId) {
+    const shape = state.marks.find(m => m.id === el.dataset.markId);
+    return shape ? { targetKind: 'mark', shape } : null;
+  }
+  return null;
+}
+
+function prepareShapeForEdit(targetKind, shape, side) {
+  if (!state.mirrorMode && shape.mirrored !== false) {
     const snap = designSnapshot();
-    const active = splitMirroredMarkForSide(mark, side);
+    const active =
+      targetKind === 'eye-patch'
+        ? splitEyePatchForSide(shape, side)
+        : splitMirroredMarkForSide(shape, side);
     return { activeMark: active, mirroredCoord: false, preSplitSnap: snap };
   }
-  return { activeMark: mark, mirroredCoord: side === 'mirror', preSplitSnap: null };
+  return { activeMark: shape, mirroredCoord: side === 'mirror', preSplitSnap: null };
 }
 
 export function onCanvasPointerDown(evt) {
@@ -506,26 +546,123 @@ export function onCanvasPointerDown(evt) {
   if (state.tool === 'pen') { handlePenPointerDown(evt); return; }
 
   const target = evt.target;
+  const furHandleEl = closestByClass(target, 'fur-handle-hit');
+  const furNodeEl = closestByClass(target, 'fur-node-hit');
+  const furEdgeEl = closestByClass(target, 'fur-edge-hit');
+  const furMaskEl = closestByClass(target, 'fur-mask-path');
+  const eyePatchEl = closestByClass(target, 'eye-patch-path');
   const transformEl = closestByClass(target, 'transform-btn');
   const handleEl = closestByClass(target, 'handle-hit');
   const nodeEl = closestByClass(target, 'node-hit');
   const selectedFillEl = closestByClass(target, 'mark-selected-fill');
   const pathEl = closestByClass(target, 'mark-path');
 
+  if (furHandleEl) {
+    evt.preventDefault();
+    const fur = state.furMask;
+    const side = furHandleEl.dataset.side;
+    const rawIdx = clamp(Number(furHandleEl.dataset.furNode), 0, fur.nodes.length - 1);
+    if (isFurNodePinned(fur, rawIdx)) return;
+    state.selectedId = null;
+    state.furMaskSelected = true;
+    state.furMaskSelectedNode = rawIdx;
+
+    let activeIdx = rawIdx;
+    let mirroredCoord = side === 'mirror';
+    let activeHandle = furHandleEl.dataset.handle;
+    let preSplitSnap = null;
+    if (!state.mirrorMode && fur.mirrored !== false) {
+      preSplitSnap = designSnapshot();
+      const split = splitFurMaskForSingleSide(side);
+      activeIdx = split.nodeIndex;
+      mirroredCoord = false;
+      if (side === 'mirror') activeHandle = activeHandle === 'in' ? 'out' : 'in';
+    }
+    renderSelectionOverlay();
+    renderMarkPanel();
+    startPointerDrag(evt, {
+      type: 'fur-handle',
+      nodeIndex: activeIdx,
+      handle: activeHandle,
+      mirrored: mirroredCoord
+    });
+    if (preSplitSnap && dragState) dragState.snapshot = preSplitSnap;
+    return;
+  }
+
+  if (furNodeEl) {
+    evt.preventDefault();
+    const fur = state.furMask;
+    const side = furNodeEl.dataset.side;
+    const rawIdx = clamp(Number(furNodeEl.dataset.furNode), 0, fur.nodes.length - 1);
+    if (isFurNodePinned(fur, rawIdx)) return;
+    state.selectedId = null;
+    state.furMaskSelected = true;
+    state.furMaskSelectedNode = rawIdx;
+
+    let activeIdx = rawIdx;
+    let mirroredCoord = side === 'mirror';
+    let preSplitSnap = null;
+    if (!state.mirrorMode && fur.mirrored !== false) {
+      preSplitSnap = designSnapshot();
+      const split = splitFurMaskForSingleSide(side);
+      activeIdx = split.nodeIndex;
+      mirroredCoord = false;
+    }
+    renderSelectionOverlay();
+    renderMarkPanel();
+    startPointerDrag(evt, {
+      type: 'fur-node',
+      nodeIndex: activeIdx,
+      mirrored: mirroredCoord
+    });
+    if (preSplitSnap && dragState) dragState.snapshot = preSplitSnap;
+    return;
+  }
+
+  if (furEdgeEl) {
+    // Clicking the edge selects nearest editable node (double-click inserts a node); never moves whole layer.
+    evt.preventDefault();
+    const fur = state.furMask;
+    const side = furEdgeEl.dataset.side;
+    const hit = canonicalPointFromEvent(evt, side === 'mirror');
+    let bestIdx = 1;
+    let bestD = Infinity;
+    for (let i = 0; i < fur.nodes.length; i++) {
+      if (isFurNodePinned(fur, i)) continue;
+      const d = (fur.nodes[i].x - hit.x) ** 2 + (fur.nodes[i].y - hit.y) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        bestIdx = i;
+      }
+    }
+    selectFurMask({ tab: true, node: bestIdx });
+    return;
+  }
+
   if (transformEl) {
     evt.preventDefault();
-    const mark = state.marks.find(m => m.id === transformEl.dataset.markId);
-    if (!mark) return;
+    const resolved = resolveEditableShape(transformEl);
+    if (!resolved) return;
+    const { targetKind, shape } = resolved;
     const side = transformEl.dataset.side;
     const mode = transformEl.dataset.transform === 'rotate' ? 'rotate' : 'scale';
-    state.selectedId = mark.id;
-    const { activeMark, mirroredCoord, preSplitSnap } = prepareMarkForEdit(mark, side);
+    state.furMaskSelected = false;
+    if (targetKind === 'eye-patch') {
+      state.selectedId = null;
+      state.eyePatchSelectedId = shape.id;
+    } else {
+      state.eyePatchSelectedId = null;
+      state.selectedId = shape.id;
+    }
+    const { activeMark, mirroredCoord, preSplitSnap } = prepareShapeForEdit(targetKind, shape, side);
     renderSelectionOverlay();
     renderMarkPanel();
     startPointerDrag(evt, {
       type: mode,
+      targetKind,
       mark: activeMark,
-      nodeIndex: state.selectedNode,
+      nodeIndex: targetKind === 'eye-patch' ? state.eyePatchSelectedNode : state.selectedNode,
       mirrored: mirroredCoord
     });
     if (preSplitSnap && dragState) dragState.snapshot = preSplitSnap;
@@ -534,13 +671,22 @@ export function onCanvasPointerDown(evt) {
 
   if (handleEl) {
     evt.preventDefault();
-    const mark = state.marks.find(m => m.id === handleEl.dataset.markId);
-    if (!mark) return;
+    const resolved = resolveEditableShape(handleEl);
+    if (!resolved) return;
+    const { targetKind, shape } = resolved;
     const side = handleEl.dataset.side;
-    const nodeIndex = clamp(Number(handleEl.dataset.node), 0, mark.nodes.length - 1);
-    state.selectedId = mark.id;
-    state.selectedNode = nodeIndex;
-    const { activeMark, mirroredCoord, preSplitSnap } = prepareMarkForEdit(mark, side);
+    const nodeIndex = clamp(Number(handleEl.dataset.node), 0, shape.nodes.length - 1);
+    state.furMaskSelected = false;
+    if (targetKind === 'eye-patch') {
+      state.selectedId = null;
+      state.eyePatchSelectedId = shape.id;
+      state.eyePatchSelectedNode = nodeIndex;
+    } else {
+      state.eyePatchSelectedId = null;
+      state.selectedId = shape.id;
+      state.selectedNode = nodeIndex;
+    }
+    const { activeMark, mirroredCoord, preSplitSnap } = prepareShapeForEdit(targetKind, shape, side);
     const activeHandle =
       preSplitSnap && side === 'mirror'
         ? handleEl.dataset.handle === 'in'
@@ -551,8 +697,9 @@ export function onCanvasPointerDown(evt) {
     renderMarkPanel();
     startPointerDrag(evt, {
       type: 'handle',
+      targetKind,
       mark: activeMark,
-      nodeIndex: state.selectedNode,
+      nodeIndex: targetKind === 'eye-patch' ? state.eyePatchSelectedNode : state.selectedNode,
       handle: activeHandle,
       mirrored: mirroredCoord
     });
@@ -562,19 +709,29 @@ export function onCanvasPointerDown(evt) {
 
   if (nodeEl) {
     evt.preventDefault();
-    const mark = state.marks.find(m => m.id === nodeEl.dataset.markId);
-    if (!mark) return;
+    const resolved = resolveEditableShape(nodeEl);
+    if (!resolved) return;
+    const { targetKind, shape } = resolved;
     const side = nodeEl.dataset.side;
-    const nodeIndex = clamp(Number(nodeEl.dataset.node), 0, mark.nodes.length - 1);
-    state.selectedId = mark.id;
-    state.selectedNode = nodeIndex;
-    const { activeMark, mirroredCoord, preSplitSnap } = prepareMarkForEdit(mark, side);
+    const nodeIndex = clamp(Number(nodeEl.dataset.node), 0, shape.nodes.length - 1);
+    state.furMaskSelected = false;
+    if (targetKind === 'eye-patch') {
+      state.selectedId = null;
+      state.eyePatchSelectedId = shape.id;
+      state.eyePatchSelectedNode = nodeIndex;
+    } else {
+      state.eyePatchSelectedId = null;
+      state.selectedId = shape.id;
+      state.selectedNode = nodeIndex;
+    }
+    const { activeMark, mirroredCoord, preSplitSnap } = prepareShapeForEdit(targetKind, shape, side);
     renderSelectionOverlay();
     renderMarkPanel();
     startPointerDrag(evt, {
       type: 'node',
+      targetKind,
       mark: activeMark,
-      nodeIndex: state.selectedNode,
+      nodeIndex: targetKind === 'eye-patch' ? state.eyePatchSelectedNode : state.selectedNode,
       mirrored: mirroredCoord
     });
     if (preSplitSnap && dragState) dragState.snapshot = preSplitSnap;
@@ -583,14 +740,16 @@ export function onCanvasPointerDown(evt) {
 
   if (selectedFillEl) {
     evt.preventDefault();
-    const mark = state.marks.find(m => m.id === selectedFillEl.dataset.markId);
-    if (!mark) return;
+    const resolved = resolveEditableShape(selectedFillEl);
+    if (!resolved) return;
+    const { targetKind, shape } = resolved;
     const side = selectedFillEl.dataset.side;
-    const { activeMark, mirroredCoord, preSplitSnap } = prepareMarkForEdit(mark, side);
+    const { activeMark, mirroredCoord, preSplitSnap } = prepareShapeForEdit(targetKind, shape, side);
     startPointerDrag(evt, {
       type: 'mark',
+      targetKind,
       mark: activeMark,
-      nodeIndex: state.selectedNode,
+      nodeIndex: targetKind === 'eye-patch' ? state.eyePatchSelectedNode : state.selectedNode,
       mirrored: mirroredCoord
     });
     if (preSplitSnap && dragState) dragState.snapshot = preSplitSnap;
@@ -603,14 +762,17 @@ export function onCanvasPointerDown(evt) {
     if (!mark) return;
     const side = pathEl.dataset.side;
     const hit = canonicalPointFromEvent(evt, side === 'mirror');
+    state.furMaskSelected = false;
+    state.eyePatchSelectedId = null;
     state.selectedId = mark.id;
     state.selectedNode = nearestNodeIndex(mark, hit);
-    const { activeMark, mirroredCoord, preSplitSnap } = prepareMarkForEdit(mark, side);
+    const { activeMark, mirroredCoord, preSplitSnap } = prepareShapeForEdit('mark', mark, side);
     showTab('mark');
     renderSelectionOverlay();
     renderMarkPanel();
     startPointerDrag(evt, {
       type: 'mark',
+      targetKind: 'mark',
       mark: activeMark,
       nodeIndex: state.selectedNode,
       mirrored: mirroredCoord
@@ -619,9 +781,56 @@ export function onCanvasPointerDown(evt) {
     return;
   }
 
-  if (state.selectedId) {
+  if (eyePatchEl) {
+    evt.preventDefault();
+    const shape = state.eyePatch.shapes.find(s => s.id === eyePatchEl.dataset.eyePatchId);
+    if (!shape) return;
+    const side = eyePatchEl.dataset.side;
+    const hit = canonicalPointFromEvent(evt, side === 'mirror');
+    state.furMaskSelected = false;
+    state.selectedId = null;
+    state.eyePatchSelectedId = shape.id;
+    state.eyePatchSelectedNode = nearestNodeIndex(shape, hit);
+    const { activeMark, mirroredCoord, preSplitSnap } = prepareShapeForEdit('eye-patch', shape, side);
+    showTab('mark');
+    renderSelectionOverlay();
+    renderMarkPanel();
+    startPointerDrag(evt, {
+      type: 'mark',
+      targetKind: 'eye-patch',
+      mark: activeMark,
+      nodeIndex: state.eyePatchSelectedNode,
+      mirrored: mirroredCoord
+    });
+    if (preSplitSnap && dragState) dragState.snapshot = preSplitSnap;
+    return;
+  }
+
+  if (furMaskEl) {
+    evt.preventDefault();
+    const pt = svgPointFromEvent(evt);
+    const fur = state.furMask;
+    const mirrored = fur.mirrored !== false && pt.x < 320;
+    const hit = { x: mirrored ? 640 - pt.x : pt.x, y: pt.y };
+    let bestIdx = 1;
+    let bestD = Infinity;
+    for (let i = 0; i < fur.nodes.length; i++) {
+      if (isFurNodePinned(fur, i)) continue;
+      const d = (fur.nodes[i].x - hit.x) ** 2 + (fur.nodes[i].y - hit.y) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        bestIdx = i;
+      }
+    }
+    selectFurMask({ tab: true, node: bestIdx });
+    return;
+  }
+
+  if (state.selectedId || state.furMaskSelected || state.eyePatchSelectedId) {
     state.selectedId = null;
     state.selectedNode = 0;
+    state.furMaskSelected = false;
+    state.eyePatchSelectedId = null;
     renderSelectionOverlay();
     renderMarkPanel();
   }
@@ -629,8 +838,14 @@ export function onCanvasPointerDown(evt) {
 
 function onPointerMove(evt) {
   if (!dragState) return;
-  const mark = state.marks.find(m => m.id === dragState.markId);
-  if (!mark) return;
+  const isFurDrag = dragState.type === 'fur-node' || dragState.type === 'fur-handle';
+  const isEyePatch = dragState.targetKind === 'eye-patch';
+  const mark = isFurDrag
+    ? null
+    : isEyePatch
+      ? state.eyePatch.shapes.find(s => s.id === dragState.markId)
+      : state.marks.find(m => m.id === dragState.markId);
+  if (!isFurDrag && !mark) return;
   const current = canonicalPointFromEvent(evt, dragState.mirrored);
   const dx = current.x - dragState.startPointer.x;
   const dy = current.y - dragState.startPointer.y;
@@ -643,6 +858,49 @@ function onPointerMove(evt) {
     updateHistoryUI();
   }
   evt.preventDefault();
+
+  if (isFurDrag) {
+    const fur = state.furMask;
+    const idx = dragState.nodeIndex;
+    const node = fur.nodes[idx];
+    if (!node || isFurNodePinned(fur, idx)) return;
+    const centerLocked = isFurNodeCenterLocked(fur, idx);
+    if (dragState.type === 'fur-node') {
+      node.x = centerLocked ? 320 : clamp(dragState.startNode.x + dx, 48, 592);
+      node.y = clamp(dragState.startNode.y + dy, 250, 720);
+    } else {
+      const key = dragState.handle === 'in' ? 'hIn' : 'hOut';
+      const oppositeKey = key === 'hIn' ? 'hOut' : 'hIn';
+      const startVec = dragState.startNode[key];
+      const vec = { x: startVec.x + dx, y: startVec.y + dy };
+      if (node.smooth !== false && evt.altKey && !dragState.altBroke) {
+        node.smooth = false;
+        dragState.altBroke = true;
+      }
+      node[key] = vec;
+      if (!centerLocked && node.smooth !== false) {
+        const mag = Math.hypot(vec.x, vec.y);
+        const oppMag = Math.hypot(
+          dragState.startNode[oppositeKey].x,
+          dragState.startNode[oppositeKey].y
+        );
+        if (mag > 0.01) {
+          const length = Math.max(4, oppMag || mag * 0.82);
+          node[oppositeKey] = {
+            x: (-vec.x / mag) * length,
+            y: (-vec.y / mag) * length
+          };
+        }
+      }
+    }
+    updateFurMaskDom();
+    renderSelectionOverlay();
+    const coord = els.markPanelContent.querySelector('.node-toolbar-head .coord');
+    if (coord) {
+      coord.textContent = `X ${round(node.x, 1).toFixed(1)} · Y ${round(node.y, 1).toFixed(1)}`;
+    }
+    return;
+  }
 
   let statusReadout = null;
 
@@ -738,9 +996,11 @@ function onPointerMove(evt) {
     }
   }
 
-  updateMarkPathDom(mark);
+  if (isEyePatch) updateEyePatchDom(mark);
+  else updateMarkPathDom(mark);
   renderSelectionOverlay();
-  const node = mark.nodes[state.selectedNode];
+  const selNodeIdx = isEyePatch ? state.eyePatchSelectedNode : state.selectedNode;
+  const node = mark.nodes[selNodeIdx];
   const coord = els.markPanelContent.querySelector('.node-toolbar-head .coord');
   if (coord) {
     if (statusReadout) {
@@ -754,13 +1014,24 @@ function onPointerMove(evt) {
 function onPointerUp() {
   if (!dragState) return;
   const hadMoved = dragState.moved;
-  const mark = state.marks.find(m => m.id === dragState.markId);
+  const isFurDrag = dragState.type === 'fur-node' || dragState.type === 'fur-handle';
+  const isEyePatch = dragState.targetKind === 'eye-patch';
+  const mark = isFurDrag
+    ? null
+    : isEyePatch
+      ? state.eyePatch.shapes.find(s => s.id === dragState.markId)
+      : state.marks.find(m => m.id === dragState.markId);
   dragState = null;
   window.removeEventListener('pointermove', onPointerMove);
   window.removeEventListener('pointerup', onPointerUp);
   window.removeEventListener('pointercancel', onPointerUp);
-  if (mark) {
-    updateMarkPathDom(mark);
+  if (isFurDrag) {
+    updateFurMaskDom();
+    renderSelectionOverlay();
+    renderMarkPanel();
+  } else if (mark) {
+    if (isEyePatch) updateEyePatchDom(mark);
+    else updateMarkPathDom(mark);
     renderSelectionOverlay();
     renderMarkPanel();
   }
@@ -781,28 +1052,108 @@ export function onCanvasDoubleClick(evt) {
     return;
   }
   if (state.tool !== 'select') return;
+
+  const furEdgeEl = closestByClass(evt.target, 'fur-edge-hit');
+  if (furEdgeEl && state.furMaskSelected) {
+    evt.preventDefault();
+    const side = furEdgeEl.dataset.side;
+    const mirrored = side === 'mirror';
+    const pt = canonicalPointFromEvent(evt, mirrored);
+    const fur = state.furMask;
+    const closest = closestPointOnFurEdge(fur.nodes, pt);
+    if (closest.distance > 48 / Math.max(0.65, state.zoom)) return;
+    pushHistory();
+    let insertSeg = closest.seg;
+    let insertT = closest.t;
+    if (!state.mirrorMode && fur.mirrored !== false) {
+      const halfLen = fur.nodes.length;
+      splitFurMaskForSingleSide(side);
+      if (mirrored) {
+        insertSeg = fur.nodes.length - 2 - closest.seg;
+        insertT = 1 - closest.t;
+      } else {
+        insertSeg = Math.min(closest.seg, halfLen - 2);
+      }
+    }
+    const newIndex = splitFurEdgeSegment(fur, insertSeg, insertT);
+    state.furMaskSelectedNode = newIndex;
+    showTab('mark');
+    renderFurMask();
+    renderSelectionOverlay();
+    renderUI();
+    showToast('<b>已在毛发边缘插入节点</b> <span class="mono">拖动即可塑形</span>');
+    return;
+  }
+
   const pathEl =
-    closestByClass(evt.target, 'mark-selected-fill') || closestByClass(evt.target, 'mark-path');
+    closestByClass(evt.target, 'mark-selected-fill') ||
+    closestByClass(evt.target, 'mark-path') ||
+    closestByClass(evt.target, 'eye-patch-path');
   if (!pathEl) return;
-  const mark = state.marks.find(m => m.id === pathEl.dataset.markId);
-  if (!mark) return;
+  const resolved = resolveEditableShape(pathEl);
+  if (!resolved) return;
+  const { targetKind, shape } = resolved;
   evt.preventDefault();
   const mirrored = pathEl.dataset.side === 'mirror';
   const pt = canonicalPointFromEvent(evt, mirrored);
-  const closest = closestPointOnMark(mark, pt);
+  const closest = closestPointOnMark(shape, pt);
   if (closest.distance > 96 / Math.max(0.65, state.zoom)) return;
   pushHistory();
-  state.selectedId = mark.id;
-  const newIndex = splitNodeSegment(mark, closest.seg, closest.t);
-  state.selectedNode = newIndex;
+  const newIndex = splitNodeSegment(shape, closest.seg, closest.t);
+  if (targetKind === 'eye-patch') {
+    state.selectedId = null;
+    state.furMaskSelected = false;
+    state.eyePatchSelectedId = shape.id;
+    state.eyePatchSelectedNode = newIndex;
+    renderEyePatch();
+  } else {
+    state.eyePatchSelectedId = null;
+    state.furMaskSelected = false;
+    state.selectedId = shape.id;
+    state.selectedNode = newIndex;
+    renderMarks({ animate: false });
+  }
   showTab('mark');
-  renderMarks({ animate: false });
   renderSelectionOverlay();
   renderUI();
   showToast('<b>已在边缘插入节点</b> <span class="mono">拖动即可微调弧度</span>');
 }
 
 export function nudgeSelectedNode(dx, dy) {
+  if (state.furMaskSelected && state.furMask?.visible !== false) {
+    const fur = state.furMask;
+    const idx = state.furMaskSelectedNode;
+    const node = fur.nodes[idx];
+    if (!node || isFurNodePinned(fur, idx)) return;
+    const now = Date.now();
+    if (now - nudgeHistoryAt > 650) {
+      pushHistory();
+      nudgeHistoryAt = now;
+    }
+    const centerLocked = isFurNodeCenterLocked(fur, idx);
+    node.x = centerLocked ? 320 : clamp(node.x + dx, 48, 592);
+    node.y = clamp(node.y + dy, 250, 720);
+    updateFurMaskDom();
+    renderSelectionOverlay();
+    renderMarkPanel();
+    return;
+  }
+  const epShape = getSelectedEyePatch();
+  if (epShape) {
+    const node = getSelectedEyePatchNode(epShape);
+    if (!node) return;
+    const now = Date.now();
+    if (now - nudgeHistoryAt > 650) {
+      pushHistory();
+      nudgeHistoryAt = now;
+    }
+    node.x = clamp(node.x + dx, 2, 638);
+    node.y = clamp(node.y + dy, 4, 796);
+    updateEyePatchDom(epShape);
+    renderSelectionOverlay();
+    renderMarkPanel();
+    return;
+  }
   const mark = getSelectedMark();
   const node = getSelectedNode(mark);
   if (!node) return;
