@@ -91,6 +91,9 @@ import {
   hasPenDraft,
   nudgeSelectedNode,
   onCanvasDoubleClick,
+  onCanvasGestureChange,
+  onCanvasGestureEnd,
+  onCanvasGestureStart,
   onCanvasPointerDown,
   onCanvasWheel,
   popPenAnchor,
@@ -493,6 +496,9 @@ function attachEvents() {
     onCanvasPointerDown(evt);
   });
   els.artboard.addEventListener('wheel', onCanvasWheel, { passive: false });
+  els.artboard.addEventListener('gesturestart', onCanvasGestureStart, { passive: false });
+  els.artboard.addEventListener('gesturechange', onCanvasGestureChange, { passive: false });
+  els.artboard.addEventListener('gestureend', onCanvasGestureEnd, { passive: false });
   els.faceSvg.addEventListener('dblclick', onCanvasDoubleClick);
 
   els.axisToggleBtn.addEventListener('click', () => {

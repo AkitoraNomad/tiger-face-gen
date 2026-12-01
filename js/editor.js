@@ -65,11 +65,15 @@ let shapeDraft = null;
 let penDraft = null; // { nodes: [...], pulling: boolean, cursor: {x,y} }
 let panModeHeld = false;
 let nudgeHistoryAt = 0;
+let zoomOverlayRaf = 0;
+let wheelSession = { mode: null, lastAt: 0 };
+let safariGesture = null;
 
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 10;
 const PAN_LIMIT_X = 360;
 const PAN_LIMIT_Y = 440;
+const WHEEL_SESSION_MS = 180;
 
 export function setPanMode(active) {
   panModeHeld = active;
@@ -86,7 +90,15 @@ function syncZoomOverlays() {
   if (penDraft && penDraft.nodes.length) renderPenDraft();
 }
 
-export function setZoom(nextZoom, anchorSvg = null) {
+function scheduleZoomOverlaySync() {
+  if (zoomOverlayRaf) return;
+  zoomOverlayRaf = window.requestAnimationFrame(() => {
+    zoomOverlayRaf = 0;
+    syncZoomOverlays();
+  });
+}
+
+export function setZoom(nextZoom, anchorSvg = null, { deferOverlay = false } = {}) {
   const prevZoom = state.zoom;
   let clamped = clamp(nextZoom, MIN_ZOOM, MAX_ZOOM);
   if (Math.abs(clamped - 1) < 0.03 && !anchorSvg) clamped = 1;
@@ -97,7 +109,8 @@ export function setZoom(nextZoom, anchorSvg = null) {
   }
   state.zoom = clamped;
   updateViewportTransform();
-  syncZoomOverlays();
+  if (deferOverlay) scheduleZoomOverlaySync();
+  else syncZoomOverlays();
 }
 
 export function stepZoom(direction) {
@@ -115,11 +128,86 @@ export function resetViewport({ notify = false } = {}) {
   if (notify) showToast('<b>已恢复默认视图</b> <span class="mono">100% · 居中</span>');
 }
 
+function normalizeWheelDelta(delta, deltaMode) {
+  if (deltaMode === 1) return delta * 32; // DOM_DELTA_LINE (e.g. Firefox ±3 lines ≈ ±96px)
+  if (deltaMode === 2) return delta * 320; // DOM_DELTA_PAGE
+  return delta; // DOM_DELTA_PIXEL
+}
+
+/* Classify wheel stream into Mode A gestures:
+   - 'pinch': trackpad pinch-to-zoom (ctrlKey/metaKey) -> continuous fine zoom
+   - 'pan':   trackpad two-finger scroll -> smooth 1:1 canvas pan
+   - 'wheel': discrete mouse wheel -> cursor-anchored zoom */
+export function classifyWheelGesture(evt, now = performance.now(), session = wheelSession) {
+  if (evt.ctrlKey || evt.metaKey) return 'pinch';
+
+  const isContinuation = session.mode && now - session.lastAt < WHEEL_SESSION_MS;
+  if (isContinuation) {
+    // If horizontal motion appears mid-stream, treat as trackpad two-finger pan
+    if (Math.abs(evt.deltaX || 0) > 0 && evt.deltaMode === 0) return 'pan';
+    if (session.mode === 'pan' || session.mode === 'wheel') return session.mode;
+  }
+
+  if (evt.deltaMode !== 0) return 'wheel';
+  const ax = Math.abs(evt.deltaX || 0);
+  const ay = Math.abs(evt.deltaY || 0);
+  if (ax > 0) return 'pan';
+  if (!Number.isInteger(evt.deltaY)) return 'pan';
+  if (ay > 0 && ay < 45) return 'pan';
+  // Classic discrete mouse wheels report exact multiples of 100 or 120 px (or 53 on some Linux setups)
+  if (ay >= 45 && (ay % 100 === 0 || ay % 120 === 0 || ay === 53)) return 'wheel';
+  return 'pan';
+}
+
 export function onCanvasWheel(evt) {
   evt.preventDefault();
+  const now = performance.now();
+  const mode = classifyWheelGesture(evt, now, wheelSession);
+  wheelSession.mode = mode;
+  wheelSession.lastAt = now;
+
+  const dx = normalizeWheelDelta(evt.deltaX || 0, evt.deltaMode);
+  const dy = normalizeWheelDelta(evt.deltaY || 0, evt.deltaMode);
+
+  if (mode === 'pan') {
+    if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) return;
+    const ctm = els.faceSvg?.getScreenCTM();
+    const pxPerSvg = ctm ? Math.hypot(ctm.a, ctm.b) || 1 : 1;
+    state.panX = clamp(state.panX - dx / pxPerSvg, -PAN_LIMIT_X, PAN_LIMIT_X);
+    state.panY = clamp(state.panY - dy / pxPerSvg, -PAN_LIMIT_Y, PAN_LIMIT_Y);
+    updateViewportTransform();
+    return;
+  }
+
+  if (Math.abs(dy) < 0.01) return;
   const anchor = rawSvgPointFromEvent(evt);
-  const factor = evt.deltaY < 0 ? 1.15 : 1 / 1.15;
-  setZoom(state.zoom * factor, anchor);
+  const clampedDy = clamp(dy, -120, 120);
+  const isFinePinch = mode === 'pinch' && evt.deltaMode === 0 && Math.abs(dy) < 50;
+  const sensitivity = isFinePinch ? 0.0085 : 0.0018;
+  const factor = Math.exp(-clampedDy * sensitivity);
+  setZoom(state.zoom * factor, anchor, { deferOverlay: true });
+}
+
+/* Safari trackpad native pinch gesture support */
+export function onCanvasGestureStart(evt) {
+  evt.preventDefault();
+  safariGesture = {
+    startZoom: state.zoom,
+    anchor: rawSvgPointFromEvent(evt)
+  };
+}
+
+export function onCanvasGestureChange(evt) {
+  evt.preventDefault();
+  if (!safariGesture) return;
+  const next = safariGesture.startZoom * (evt.scale || 1);
+  setZoom(next, safariGesture.anchor, { deferOverlay: true });
+}
+
+export function onCanvasGestureEnd(evt) {
+  evt.preventDefault();
+  safariGesture = null;
+  syncZoomOverlays();
 }
 
 export function hasPenDraft() {
