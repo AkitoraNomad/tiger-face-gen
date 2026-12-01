@@ -16,13 +16,20 @@ const EXPORT_BG_MAP = {
 };
 
 function compactNodes(nodes) {
-  return nodes.map(n => ({
-    x: round(n.x, 2),
-    y: round(n.y, 2),
-    hIn: { x: round(n.hIn?.x || 0, 2), y: round(n.hIn?.y || 0, 2) },
-    hOut: { x: round(n.hOut?.x || 0, 2), y: round(n.hOut?.y || 0, 2) },
-    smooth: n.smooth !== false
-  }));
+  return nodes.map(n => {
+    const hIn = { x: round(n.hIn?.x || 0, 2), y: round(n.hIn?.y || 0, 2) };
+    const hOut = { x: round(n.hOut?.x || 0, 2), y: round(n.hOut?.y || 0, 2) };
+    const straight =
+      n.straight === true || (Math.hypot(hIn.x, hIn.y) < 0.15 && Math.hypot(hOut.x, hOut.y) < 0.15);
+    return {
+      x: round(n.x, 2),
+      y: round(n.y, 2),
+      hIn,
+      hOut,
+      smooth: straight ? false : n.smooth !== false,
+      straight
+    };
+  });
 }
 
 export function buildExportSVG(layerUrls = getLayerUrlsSync(state.paletteId, state.eyeTone)) {

@@ -1669,12 +1669,73 @@ svg {
 
 .node-pill.corner {
   border-style: dashed;
+  border-color: rgba(249, 115, 22, 0.55);
+}
+
+.node-pill.straight {
+  border-radius: 3px;
+  border-color: rgba(16, 185, 129, 0.55);
+  color: #6ee7b7;
+}
+
+.node-pill.straight.active {
+  background: #10b981;
+  border-color: #10b981;
+  color: #06281e;
+}
+
+.node-type-bar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 3px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: var(--field);
+  border: 1px solid var(--line);
+}
+
+.node-type-btn {
+  height: 26px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  text-align: center;
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.node-type-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.node-type-btn.active.is-smooth {
+  background: var(--sky-soft);
+  color: var(--sky);
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.42);
+}
+
+.node-type-btn.active.is-corner {
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  box-shadow: inset 0 0 0 1px rgba(249, 115, 22, 0.45);
+}
+
+.node-type-btn.active.is-straight {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+  box-shadow: inset 0 0 0 1px rgba(16, 185, 129, 0.48);
 }
 
 .node-actions {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 6px;
+}
+
+.node-actions.node-actions-2 {
+  grid-template-columns: repeat(2, 1fr);
 }
 
 .mini-action {
@@ -2078,6 +2139,16 @@ svg {
 
 .node-dot.corner {
   stroke: #f97316;
+}
+
+.node-dot.straight {
+  fill: #ecfdf5;
+  stroke: #10b981;
+}
+
+.node-dot.straight.selected {
+  fill: #10b981;
+  stroke: #ffffff;
 }
 
 .handle-dot {

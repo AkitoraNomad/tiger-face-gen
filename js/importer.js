@@ -92,7 +92,8 @@ export function applyMatrixToNodes(nodes, m) {
       y: clamp(p.y, 4, 796),
       hIn,
       hOut,
-      smooth: n.smooth !== false
+      smooth: n.straight ? false : n.smooth !== false,
+      straight: Boolean(n.straight)
     };
   });
 }
@@ -216,11 +217,16 @@ export function parsePathDataToSubpaths(d) {
       for (const n of current) {
         const inL = Math.hypot(n.hIn.x, n.hIn.y);
         const outL = Math.hypot(n.hOut.x, n.hOut.y);
-        if (inL > 0.2 && outL > 0.2) {
+        if (inL < 0.15 && outL < 0.15) {
+          n.smooth = false;
+          n.straight = true;
+        } else if (inL > 0.15 && outL > 0.15) {
           const dot = (n.hIn.x * n.hOut.x + n.hIn.y * n.hOut.y) / (inL * outL);
           n.smooth = dot < -0.96;
+          n.straight = false;
         } else {
           n.smooth = false;
+          n.straight = false;
         }
       }
       subpaths.push(current);
@@ -497,12 +503,17 @@ function sanitizeNodes(rawNodes) {
     const hInY = Number(n?.hIn?.y ?? 0);
     const hOutX = Number(n?.hOut?.x ?? 0);
     const hOutY = Number(n?.hOut?.y ?? 0);
+    const hIn = { x: Number.isFinite(hInX) ? hInX : 0, y: Number.isFinite(hInY) ? hInY : 0 };
+    const hOut = { x: Number.isFinite(hOutX) ? hOutX : 0, y: Number.isFinite(hOutY) ? hOutY : 0 };
+    const straight =
+      n?.straight === true || (Math.hypot(hIn.x, hIn.y) < 0.15 && Math.hypot(hOut.x, hOut.y) < 0.15);
     out.push({
       x: clamp(x, 2, 638),
       y: clamp(y, 4, 796),
-      hIn: { x: Number.isFinite(hInX) ? hInX : 0, y: Number.isFinite(hInY) ? hInY : 0 },
-      hOut: { x: Number.isFinite(hOutX) ? hOutX : 0, y: Number.isFinite(hOutY) ? hOutY : 0 },
-      smooth: n?.smooth !== false
+      hIn,
+      hOut,
+      smooth: straight ? false : n?.smooth !== false,
+      straight
     });
   }
   return out;

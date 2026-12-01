@@ -406,7 +406,9 @@ function handlePenPointerDown(evt) {
   const pt = svgPointFromEvent(evt);
   if (!penDraft) {
     penDraft = {
-      nodes: [{ x: pt.x, y: pt.y, hIn: { x: 0, y: 0 }, hOut: { x: 0, y: 0 }, smooth: true }],
+      nodes: [
+        { x: pt.x, y: pt.y, hIn: { x: 0, y: 0 }, hOut: { x: 0, y: 0 }, smooth: false, straight: true }
+      ],
       pulling: true,
       cursor: pt
     };
@@ -430,7 +432,8 @@ function handlePenPointerDown(evt) {
     y: pt.y,
     hIn: { x: 0, y: 0 },
     hOut: { x: 0, y: 0 },
-    smooth: true
+    smooth: false,
+    straight: true
   });
   penDraft.pulling = true;
   penDraft.cursor = pt;
@@ -451,6 +454,7 @@ function onPenMove(evt) {
       last.hOut = { x: vx, y: vy };
       last.hIn = { x: -vx, y: -vy };
       last.smooth = true;
+      last.straight = false;
     }
   }
   renderPenDraft();
@@ -872,11 +876,20 @@ function onPointerMove(evt) {
       const key = dragState.handle === 'in' ? 'hIn' : 'hOut';
       const oppositeKey = key === 'hIn' ? 'hOut' : 'hIn';
       const startVec = dragState.startNode[key];
-      const vec = { x: startVec.x + dx, y: startVec.y + dy };
+      let vec = { x: startVec.x + dx, y: startVec.y + dy };
+      const rawMag = Math.hypot(vec.x, vec.y);
+      if (rawMag < 1.2) {
+        const refMag = Math.hypot(startVec.x, startVec.y) || 1;
+        vec = {
+          x: ((rawMag > 0.01 ? vec.x / rawMag : startVec.x / refMag) || 1) * 1.2,
+          y: (rawMag > 0.01 ? vec.y / rawMag : startVec.y / refMag) * 1.2
+        };
+      }
       if (node.smooth !== false && evt.altKey && !dragState.altBroke) {
         node.smooth = false;
         dragState.altBroke = true;
       }
+      node.straight = false;
       node[key] = vec;
       if (!centerLocked && node.smooth !== false) {
         const mag = Math.hypot(vec.x, vec.y);
@@ -974,11 +987,20 @@ function onPointerMove(evt) {
     const key = dragState.handle === 'in' ? 'hIn' : 'hOut';
     const oppositeKey = key === 'hIn' ? 'hOut' : 'hIn';
     const startVec = dragState.startNode[key];
-    const vec = { x: startVec.x + dx, y: startVec.y + dy };
+    let vec = { x: startVec.x + dx, y: startVec.y + dy };
+    const rawMag = Math.hypot(vec.x, vec.y);
+    if (rawMag < 1.2) {
+      const refMag = Math.hypot(startVec.x, startVec.y) || 1;
+      vec = {
+        x: ((rawMag > 0.01 ? vec.x / rawMag : startVec.x / refMag) || 1) * 1.2,
+        y: (rawMag > 0.01 ? vec.y / rawMag : startVec.y / refMag) * 1.2
+      };
+    }
     if (node.smooth !== false && evt.altKey && !dragState.altBroke) {
       node.smooth = false;
       dragState.altBroke = true;
     }
+    node.straight = false;
     node[key] = vec;
     if (node.smooth !== false) {
       const mag = Math.hypot(vec.x, vec.y);

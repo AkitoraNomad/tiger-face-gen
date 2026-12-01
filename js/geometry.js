@@ -242,13 +242,111 @@ export function makeCurvedBlade(spine, widths, opts = {}) {
   return nodes;
 }
 
+export function getNodeType(node) {
+  if (!node) return 'smooth';
+  const inLen = Math.hypot(node.hIn?.x || 0, node.hIn?.y || 0);
+  const outLen = Math.hypot(node.hOut?.x || 0, node.hOut?.y || 0);
+  if (node.straight === true || (inLen < 0.15 && outLen < 0.15)) return 'straight';
+  return node.smooth !== false ? 'smooth' : 'corner';
+}
+
+/* Switch a node between 'smooth' (collinear curve), 'corner' (independent cusp handles),
+   and 'straight' (zero handles, straight connection). Synthesizes grabbable handles
+   whenever switching out of 'straight' so handles never stay missing. */
+export function applyNodeType(nodes, idx, nextType, { closed = true, centerLocked = false } = {}) {
+  const n = nodes?.length || 0;
+  const node = nodes?.[idx];
+  if (!node) return;
+  const prev = closed ? nodes[(idx - 1 + n) % n] : nodes[idx - 1] || null;
+  const next = closed ? nodes[(idx + 1) % n] : nodes[idx + 1] || null;
+
+  const chordVec = (target, fallbackX, fallbackY) => {
+    if (!target) return { x: fallbackX, y: fallbackY };
+    const dx = target.x - node.x;
+    const dy = target.y - node.y;
+    const d = Math.hypot(dx, dy);
+    if (d < 0.5) return { x: fallbackX, y: fallbackY };
+    const len = clamp(d * 0.3, 6, 22);
+    return { x: (dx / d) * len, y: (dy / d) * len };
+  };
+
+  if (nextType === 'straight') {
+    node.smooth = false;
+    node.straight = true;
+    node.hIn = { x: 0, y: 0 };
+    node.hOut = { x: 0, y: 0 };
+    return;
+  }
+
+  node.straight = false;
+
+  if (nextType === 'corner') {
+    node.smooth = false;
+    const inLen = Math.hypot(node.hIn?.x || 0, node.hIn?.y || 0);
+    const outLen = Math.hypot(node.hOut?.x || 0, node.hOut?.y || 0);
+    if (inLen < 1.5) node.hIn = chordVec(prev, -8, 0);
+    if (centerLocked) {
+      node.hOut = { x: 0, y: 0 };
+    } else if (outLen < 1.5) {
+      node.hOut = chordVec(next, 8, 0);
+    }
+    return;
+  }
+
+  // 'smooth'
+  node.smooth = true;
+  if (centerLocked) {
+    const curX = Math.abs(node.hIn?.x || 0);
+    const len = curX >= 1.5 ? curX : clamp(Math.abs((prev?.x ?? 340) - node.x) * 0.32, 6, 20);
+    node.hIn = { x: len, y: 0 };
+    node.hOut = { x: 0, y: 0 };
+    return;
+  }
+
+  const inLen = Math.hypot(node.hIn?.x || 0, node.hIn?.y || 0);
+  const outLen = Math.hypot(node.hOut?.x || 0, node.hOut?.y || 0);
+  if (outLen >= 1.5) {
+    const len = Math.max(5, inLen >= 1.5 ? inLen : outLen * 0.85);
+    const dx = node.hOut.x / outLen;
+    const dy = node.hOut.y / outLen;
+    node.hIn = { x: -dx * len, y: -dy * len };
+  } else if (inLen >= 1.5) {
+    const len = Math.max(5, outLen >= 1.5 ? outLen : inLen * 0.85);
+    const dx = -node.hIn.x / inLen;
+    const dy = -node.hIn.y / inLen;
+    node.hOut = { x: dx * len, y: dy * len };
+  } else if (prev && next) {
+    const dx = next.x - prev.x;
+    const dy = next.y - prev.y;
+    const d = Math.hypot(dx, dy);
+    if (d > 0.5) {
+      const len = clamp(d / 6, 6, 22);
+      const tx = (dx / d) * len;
+      const ty = (dy / d) * len;
+      node.hIn = { x: -tx, y: -ty };
+      node.hOut = { x: tx, y: ty };
+    } else {
+      node.hIn = { x: -8, y: 0 };
+      node.hOut = { x: 8, y: 0 };
+    }
+  } else {
+    node.hIn = { x: -8, y: 0 };
+    node.hOut = { x: 8, y: 0 };
+  }
+}
+
 export function copyNode(n) {
+  const hIn = { x: n.hIn?.x || 0, y: n.hIn?.y || 0 };
+  const hOut = { x: n.hOut?.x || 0, y: n.hOut?.y || 0 };
+  const isZero = Math.hypot(hIn.x, hIn.y) < 0.15 && Math.hypot(hOut.x, hOut.y) < 0.15;
+  const straight = n.straight === true || isZero;
   return {
     x: n.x,
     y: n.y,
-    hIn: { x: n.hIn?.x || 0, y: n.hIn?.y || 0 },
-    hOut: { x: n.hOut?.x || 0, y: n.hOut?.y || 0 },
-    smooth: n.smooth !== false
+    hIn,
+    hOut,
+    smooth: straight ? false : n.smooth !== false,
+    straight
   };
 }
 
@@ -267,13 +365,21 @@ export function mirrorNodes(nodes) {
   return nodes
     .slice()
     .reverse()
-    .map(n => ({
-      x: 640 - n.x,
-      y: n.y,
-      hIn: { x: -(n.hOut?.x || 0), y: n.hOut?.y || 0 },
-      hOut: { x: -(n.hIn?.x || 0), y: n.hIn?.y || 0 },
-      smooth: n.smooth !== false
-    }));
+    .map(n => {
+      const hIn = { x: -(n.hOut?.x || 0), y: n.hOut?.y || 0 };
+      const hOut = { x: -(n.hIn?.x || 0), y: n.hIn?.y || 0 };
+      const straight =
+        n.straight === true ||
+        (Math.hypot(hIn.x, hIn.y) < 0.15 && Math.hypot(hOut.x, hOut.y) < 0.15);
+      return {
+        x: 640 - n.x,
+        y: n.y,
+        hIn,
+        hOut,
+        smooth: straight ? false : n.smooth !== false,
+        straight
+      };
+    });
 }
 
 /* Ramer-Douglas-Peucker simplification for freehand brush strokes. */
@@ -440,16 +546,38 @@ export function splitNodeSegment(mark, segmentIndex, t) {
   const p1 = { x: a.x + (a.hOut?.x || 0), y: a.y + (a.hOut?.y || 0) };
   const p2 = { x: b.x + (b.hIn?.x || 0), y: b.y + (b.hIn?.y || 0) };
   const p3 = { x: b.x, y: b.y };
-  const split = splitCubic(p0, p1, p2, p3, clamp(t, 0.04, 0.96));
-  const newNode = {
-    x: split.q.x,
-    y: split.q.y,
-    hIn: { x: split.p012.x - split.q.x, y: split.p012.y - split.q.y },
-    hOut: { x: split.p123.x - split.q.x, y: split.p123.y - split.q.y },
-    smooth: true
-  };
-  a.hOut = { x: split.p01.x - p0.x, y: split.p01.y - p0.y };
-  b.hIn = { x: split.p23.x - p3.x, y: split.p23.y - p3.y };
+  const straightSeg =
+    Math.hypot(p1.x - p0.x, p1.y - p0.y) < 0.15 && Math.hypot(p2.x - p3.x, p2.y - p3.y) < 0.15;
+  let newNode;
+  if (straightSeg) {
+    const ct = clamp(t, 0.04, 0.96);
+    newNode = {
+      x: lerp(p0.x, p3.x, ct),
+      y: lerp(p0.y, p3.y, ct),
+      hIn: { x: 0, y: 0 },
+      hOut: { x: 0, y: 0 },
+      smooth: false,
+      straight: true
+    };
+    a.hOut = { x: 0, y: 0 };
+    b.hIn = { x: 0, y: 0 };
+  } else {
+    const split = splitCubic(p0, p1, p2, p3, clamp(t, 0.04, 0.96));
+    const newHIn = { x: split.p012.x - split.q.x, y: split.p012.y - split.q.y };
+    const newHOut = { x: split.p123.x - split.q.x, y: split.p123.y - split.q.y };
+    const isStraightSplit =
+      Math.hypot(newHIn.x, newHIn.y) < 0.15 && Math.hypot(newHOut.x, newHOut.y) < 0.15;
+    newNode = {
+      x: split.q.x,
+      y: split.q.y,
+      hIn: isStraightSplit ? { x: 0, y: 0 } : newHIn,
+      hOut: isStraightSplit ? { x: 0, y: 0 } : newHOut,
+      smooth: !isStraightSplit,
+      straight: isStraightSplit
+    };
+    a.hOut = { x: split.p01.x - p0.x, y: split.p01.y - p0.y };
+    b.hIn = { x: split.p23.x - p3.x, y: split.p23.y - p3.y };
+  }
   const insertAt = segmentIndex + 1;
   nodes.splice(insertAt, 0, newNode);
   return insertAt;
@@ -578,12 +706,18 @@ export function expandMirroredFurNodes(rightNodes) {
   const left = [];
   for (let i = n - 2; i >= 0; i--) {
     const src = rightNodes[i];
+    const hIn = { x: -(src.hOut?.x || 0), y: src.hOut?.y || 0 };
+    const hOut = { x: -(src.hIn?.x || 0), y: src.hIn?.y || 0 };
+    const straight =
+      src.straight === true ||
+      (Math.hypot(hIn.x, hIn.y) < 0.15 && Math.hypot(hOut.x, hOut.y) < 0.15);
     left.push({
       x: 640 - src.x,
       y: src.y,
-      hIn: { x: -(src.hOut?.x || 0), y: src.hOut?.y || 0 },
-      hOut: { x: -(src.hIn?.x || 0), y: src.hIn?.y || 0 },
-      smooth: src.smooth !== false
+      hIn,
+      hOut,
+      smooth: straight ? false : src.smooth !== false,
+      straight
     });
   }
   if (left.length) left[left.length - 1].hOut = { x: 0, y: 0 };
@@ -645,16 +779,38 @@ export function splitFurEdgeSegment(furMask, segmentIndex, t) {
   const p1 = { x: a.x + (a.hOut?.x || 0), y: a.y + (a.hOut?.y || 0) };
   const p2 = { x: b.x + (b.hIn?.x || 0), y: b.y + (b.hIn?.y || 0) };
   const p3 = { x: b.x, y: b.y };
-  const split = splitCubic(p0, p1, p2, p3, clamp(t, 0.04, 0.96));
-  const newNode = {
-    x: split.q.x,
-    y: split.q.y,
-    hIn: { x: split.p012.x - split.q.x, y: split.p012.y - split.q.y },
-    hOut: { x: split.p123.x - split.q.x, y: split.p123.y - split.q.y },
-    smooth: true
-  };
-  a.hOut = { x: split.p01.x - p0.x, y: split.p01.y - p0.y };
-  b.hIn = { x: split.p23.x - p3.x, y: split.p23.y - p3.y };
+  const straightSeg =
+    Math.hypot(p1.x - p0.x, p1.y - p0.y) < 0.15 && Math.hypot(p2.x - p3.x, p2.y - p3.y) < 0.15;
+  let newNode;
+  if (straightSeg) {
+    const ct = clamp(t, 0.04, 0.96);
+    newNode = {
+      x: lerp(p0.x, p3.x, ct),
+      y: lerp(p0.y, p3.y, ct),
+      hIn: { x: 0, y: 0 },
+      hOut: { x: 0, y: 0 },
+      smooth: false,
+      straight: true
+    };
+    a.hOut = { x: 0, y: 0 };
+    b.hIn = { x: 0, y: 0 };
+  } else {
+    const split = splitCubic(p0, p1, p2, p3, clamp(t, 0.04, 0.96));
+    const newHIn = { x: split.p012.x - split.q.x, y: split.p012.y - split.q.y };
+    const newHOut = { x: split.p123.x - split.q.x, y: split.p123.y - split.q.y };
+    const isStraightSplit =
+      Math.hypot(newHIn.x, newHIn.y) < 0.15 && Math.hypot(newHOut.x, newHOut.y) < 0.15;
+    newNode = {
+      x: split.q.x,
+      y: split.q.y,
+      hIn: isStraightSplit ? { x: 0, y: 0 } : newHIn,
+      hOut: isStraightSplit ? { x: 0, y: 0 } : newHOut,
+      smooth: !isStraightSplit,
+      straight: isStraightSplit
+    };
+    a.hOut = { x: split.p01.x - p0.x, y: split.p01.y - p0.y };
+    b.hIn = { x: split.p23.x - p3.x, y: split.p23.y - p3.y };
+  }
   const insertAt = segmentIndex + 1;
   nodes.splice(insertAt, 0, newNode);
   return insertAt;

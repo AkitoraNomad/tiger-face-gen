@@ -16,6 +16,7 @@ import {
   buildFurEditableEdgePath,
   buildFurMaskPath,
   buildPath,
+  getNodeType,
   isFurNodeCenterLocked,
   isFurNodePinned,
   markBounds
@@ -206,6 +207,18 @@ export function updateMarkPathDom(mark) {
   );
 }
 
+function renderNodeMarker(n, { selected, dotR, selDotR, extraClass = '' }) {
+  const type = getNodeType(n);
+  const r = selected ? selDotR : dotR;
+  const cls = `node-dot${extraClass ? ' ' + extraClass : ''}${selected ? ' selected' : ''}${type === 'corner' ? ' corner' : type === 'straight' ? ' straight' : ''}`;
+  if (type === 'straight') {
+    const s = round(r * 1.75, 2);
+    const half = round(s * 0.5, 2);
+    return `<rect class="${cls}" x="${round(n.x - half)}" y="${round(n.y - half)}" width="${s}" height="${s}" rx="${round(r * 0.25, 2)}" transform="rotate(45 ${round(n.x)} ${round(n.y)})"/>`;
+  }
+  return `<circle class="${cls}" cx="${round(n.x)}" cy="${round(n.y)}" r="${r}"/>`;
+}
+
 function overlaySide(mark, mirror, { kind = 'mark' } = {}) {
   const d = buildPath(mark.nodes);
   const isEyePatch = kind === 'eye-patch';
@@ -232,21 +245,19 @@ function overlaySide(mark, mirror, { kind = 'mark' } = {}) {
   for (let i = 0; i < mark.nodes.length; i++) {
     const n = mark.nodes[i];
     const selected = i === selectedNodeIndex;
-    visualMarkup.push(
-      `<circle class="node-dot${selected ? ' selected' : ''}${n.smooth === false ? ' corner' : ''}" cx="${round(n.x)}" cy="${round(n.y)}" r="${selected ? selDotR : dotR}"/>`
-    );
+    visualMarkup.push(renderNodeMarker(n, { selected, dotR, selDotR }));
     hitMarkup.push(
       `<circle class="node-hit" ${idAttr} data-node="${i}" data-side="${side}" cx="${round(n.x)}" cy="${round(n.y)}" r="${nodeHitR}"${selected ? ' data-selected="1"' : ''}><title>节点 ${pad2(i + 1)}</title></circle>`
     );
   }
 
-  if (node) {
+  if (node && getNodeType(node) !== 'straight') {
     const hy = (dx, dy) => ({ x: node.x + dx, y: node.y + dy });
     const hIn = hy(node.hIn.x, node.hIn.y);
     const hOut = hy(node.hOut.x, node.hOut.y);
     const inLen = Math.hypot(node.hIn.x, node.hIn.y);
     const outLen = Math.hypot(node.hOut.x, node.hOut.y);
-    if (inLen > 0.8) {
+    if (inLen > 0.15) {
       handleMarkup.push(
         `<line class="node-handle-line" x1="${round(node.x)}" y1="${round(node.y)}" x2="${round(hIn.x)}" y2="${round(hIn.y)}"/>`
       );
@@ -257,7 +268,7 @@ function overlaySide(mark, mirror, { kind = 'mark' } = {}) {
         `<circle class="handle-hit" ${idAttr} data-node="${selectedNodeIndex}" data-handle="in" data-side="${side}" cx="${round(hIn.x)}" cy="${round(hIn.y)}" r="${handleHitR}"><title>入切线</title></circle>`
       );
     }
-    if (outLen > 0.8) {
+    if (outLen > 0.15) {
       handleMarkup.push(
         `<line class="node-handle-line" x1="${round(node.x)}" y1="${round(node.y)}" x2="${round(hOut.x)}" y2="${round(hOut.y)}"/>`
       );
@@ -344,7 +355,12 @@ function furOverlaySide(furMask, mirror) {
 
     const selected = i === selectedIndex;
     visualMarkup.push(
-      `<circle class="node-dot fur-node-dot${selected ? ' selected' : ''}${n.smooth === false ? ' corner' : ''}${centerLocked ? ' center-locked' : ''}" cx="${round(n.x)}" cy="${round(n.y)}" r="${selected ? selDotR : dotR}"/>`
+      renderNodeMarker(n, {
+        selected,
+        dotR,
+        selDotR,
+        extraClass: `fur-node-dot${centerLocked ? ' center-locked' : ''}`
+      })
     );
     hitMarkup.push(
       `<circle class="node-hit fur-node-hit" data-fur-node="${i}" data-side="${side}" cx="${round(n.x)}" cy="${round(n.y)}" r="${nodeHitR}"${selected ? ' data-selected="1"' : ''}><title>${centerLocked ? '中轴底部节点（可上下拖拽）' : `毛发边缘节点 ${pad2(i)}`}</title></circle>`
@@ -352,12 +368,12 @@ function furOverlaySide(furMask, mirror) {
   }
 
   const node = nodes[selectedIndex];
-  if (node && !isFurNodePinned(furMask, selectedIndex)) {
+  if (node && !isFurNodePinned(furMask, selectedIndex) && getNodeType(node) !== 'straight') {
     const centerLocked = isFurNodeCenterLocked(furMask, selectedIndex);
     const hy = (dx, dy) => ({ x: node.x + dx, y: node.y + dy });
     const hIn = hy(node.hIn.x, node.hIn.y);
     const hOut = hy(node.hOut.x, node.hOut.y);
-    if (Math.hypot(node.hIn.x, node.hIn.y) > 0.8) {
+    if (Math.hypot(node.hIn.x, node.hIn.y) > 0.15) {
       handleMarkup.push(
         `<line class="node-handle-line" x1="${round(node.x)}" y1="${round(node.y)}" x2="${round(hIn.x)}" y2="${round(hIn.y)}"/>`
       );
@@ -368,7 +384,7 @@ function furOverlaySide(furMask, mirror) {
         `<circle class="handle-hit fur-handle-hit" data-fur-node="${selectedIndex}" data-handle="in" data-side="${side}" cx="${round(hIn.x)}" cy="${round(hIn.y)}" r="${handleHitR}"><title>入切线</title></circle>`
       );
     }
-    if (!centerLocked && Math.hypot(node.hOut.x, node.hOut.y) > 0.8) {
+    if (!centerLocked && Math.hypot(node.hOut.x, node.hOut.y) > 0.15) {
       handleMarkup.push(
         `<line class="node-handle-line" x1="${round(node.x)}" y1="${round(node.y)}" x2="${round(hOut.x)}" y2="${round(hOut.y)}"/>`
       );
@@ -621,12 +637,27 @@ export function updateCanvasBgUI() {
   }
 }
 
+function nodePillClass(n, selected) {
+  const t = getNodeType(n);
+  return `node-pill${selected ? ' active' : ''}${t === 'corner' ? ' corner' : t === 'straight' ? ' straight' : ''}`;
+}
+
+function nodeTypeBarHTML(actionName, currentType) {
+  return `
+    <div class="node-type-bar" role="group" aria-label="节点连接类型">
+      <button type="button" class="node-type-btn${currentType === 'smooth' ? ' active is-smooth' : ''}" data-action="${actionName}" data-node-type="smooth" aria-pressed="${currentType === 'smooth'}" title="曲线点：两侧切线保持共线平滑">曲线点</button>
+      <button type="button" class="node-type-btn${currentType === 'corner' ? ' active is-corner' : ''}" data-action="${actionName}" data-node-type="corner" aria-pressed="${currentType === 'corner'}" title="尖角点：两侧切线手柄可独立拖拽">尖角点</button>
+      <button type="button" class="node-type-btn${currentType === 'straight' ? ' active is-straight' : ''}" data-action="${actionName}" data-node-type="straight" aria-pressed="${currentType === 'straight'}" title="直线点：无曲线手柄，直线连接">直线点</button>
+    </div>
+  `;
+}
+
 function nodeStripHTML(mark) {
   const selected = state.selectedNode;
   return mark.nodes
     .map(
       (n, i) => `
-    <button type="button" class="node-pill${i === selected ? ' active' : ''}${n.smooth === false ? ' corner' : ''}" data-action="select-node" data-node="${i}" aria-label="选择节点 ${i + 1}" aria-pressed="${i === selected}">${pad2(i + 1)}</button>
+    <button type="button" class="${nodePillClass(n, i === selected)}" data-action="select-node" data-node="${i}" aria-label="选择节点 ${i + 1}" aria-pressed="${i === selected}">${pad2(i + 1)}</button>
   `
     )
     .join('');
@@ -711,7 +742,7 @@ function furMaskPanelHTML() {
     editableIndices[editableIndices.length - 1] ?? 1
   );
   const node = nodes[selIdx];
-  const isSmooth = node ? node.smooth !== false : true;
+  const nodeType = getNodeType(node);
   const centerLocked = isFurNodeCenterLocked(fur, selIdx);
   const canDelete = editableIndices.length > 2 && !centerLocked;
 
@@ -719,7 +750,7 @@ function furMaskPanelHTML() {
     .map((idx, order) => {
       const n = nodes[idx];
       const active = idx === selIdx;
-      return `<button type="button" class="node-pill${active ? ' active' : ''}${n.smooth === false ? ' corner' : ''}" data-action="select-fur-node" data-node="${idx}" aria-label="选择毛发边缘节点 ${order + 1}" aria-pressed="${active}">${pad2(order + 1)}</button>`;
+      return `<button type="button" class="${nodePillClass(n, active)}" data-action="select-fur-node" data-node="${idx}" aria-label="选择毛发边缘节点 ${order + 1}" aria-pressed="${active}">${pad2(order + 1)}</button>`;
     })
     .join('');
 
@@ -753,12 +784,12 @@ function furMaskPanelHTML() {
         <span class="coord">X ${node ? round(node.x, 1).toFixed(1) : '—'} · Y ${node ? round(node.y, 1).toFixed(1) : '—'}</span>
       </div>
       <div class="node-strip">${strip}</div>
-      <div class="node-actions">
-        <button type="button" class="mini-action${isSmooth ? ' active' : ''}" data-action="toggle-fur-smooth" ${centerLocked ? 'disabled' : ''} title="切换平滑/尖角"><svg class="i" aria-hidden="true"><use href="#i-node"/></svg>${isSmooth ? '转尖角' : '转平滑'}</button>
+      ${nodeTypeBarHTML('set-fur-node-type', nodeType)}
+      <div class="node-actions node-actions-2">
         <button type="button" class="mini-action" data-action="insert-fur-node" title="在当前边缘节点后插入新点"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>加点</button>
         <button type="button" class="mini-action danger" data-action="delete-fur-node" ${canDelete ? '' : 'disabled'} title="删除当前边缘节点"><svg class="i" aria-hidden="true"><use href="#i-minus"/></svg>删点</button>
       </div>
-      <p class="hint-text">上部固定连接头顶；拖拽侧边与底部节点/切线手柄可修改毛发轮廓，双击蓝色边缘可加点（不可缩放或旋转）。</p>
+      <p class="hint-text">上部固定连接头顶；拖拽侧边与底部节点/切线手柄可修改毛发轮廓，双击边缘可加点（不可缩放或旋转）。</p>
     </div>
   `;
 }
@@ -780,7 +811,7 @@ function selectionPanelHTML(mark) {
   const ordinal = groupMarks.findIndex(m => m.id === mark.id) + 1;
   const node = getSelectedNode(mark);
   const nodeCount = mark.nodes.length;
-  const isSmooth = node ? node.smooth !== false : true;
+  const nodeType = getNodeType(node);
   const isMirrored = mark.mirrored !== false;
   const groupOptions = GROUPS.map(
     g => `<option value="${g.id}"${g.id === mark.groupId ? ' selected' : ''}>${g.name}</option>`
@@ -815,8 +846,8 @@ function selectionPanelHTML(mark) {
         <span class="coord">X ${node ? round(node.x, 1).toFixed(1) : '—'} · Y ${node ? round(node.y, 1).toFixed(1) : '—'}</span>
       </div>
       <div class="node-strip">${nodeStripHTML(mark)}</div>
-      <div class="node-actions">
-        <button type="button" class="mini-action${isSmooth ? ' active' : ''}" data-action="toggle-smooth" title="切换平滑/尖角"><svg class="i" aria-hidden="true"><use href="#i-node"/></svg>${isSmooth ? '转尖角' : '转平滑'}</button>
+      ${nodeTypeBarHTML('set-node-type', nodeType)}
+      <div class="node-actions node-actions-2">
         <button type="button" class="mini-action" data-action="insert-node" title="在当前节点后插入节点"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>加点</button>
         <button type="button" class="mini-action danger" data-action="delete-node" ${nodeCount <= 3 ? 'disabled' : ''} title="删除当前节点"><svg class="i" aria-hidden="true"><use href="#i-minus"/></svg>删点</button>
       </div>
@@ -828,13 +859,13 @@ function selectionPanelHTML(mark) {
 function eyePatchPanelHTML(shape) {
   const node = getSelectedEyePatchNode(shape);
   const nodeCount = shape.nodes.length;
-  const isSmooth = node ? node.smooth !== false : true;
+  const nodeType = getNodeType(node);
   const isMirrored = shape.mirrored !== false;
   const selected = state.eyePatchSelectedNode;
   const strip = shape.nodes
     .map(
       (n, i) =>
-        `<button type="button" class="node-pill${i === selected ? ' active' : ''}${n.smooth === false ? ' corner' : ''}" data-action="select-eye-patch-node" data-node="${i}" aria-label="选择眼周留白节点 ${i + 1}" aria-pressed="${i === selected}">${pad2(i + 1)}</button>`
+        `<button type="button" class="${nodePillClass(n, i === selected)}" data-action="select-eye-patch-node" data-node="${i}" aria-label="选择眼周留白节点 ${i + 1}" aria-pressed="${i === selected}">${pad2(i + 1)}</button>`
     )
     .join('');
 
@@ -866,8 +897,8 @@ function eyePatchPanelHTML(shape) {
         <span class="coord">X ${node ? round(node.x, 1).toFixed(1) : '—'} · Y ${node ? round(node.y, 1).toFixed(1) : '—'}</span>
       </div>
       <div class="node-strip">${strip}</div>
-      <div class="node-actions">
-        <button type="button" class="mini-action${isSmooth ? ' active' : ''}" data-action="toggle-eye-patch-smooth" title="切换平滑/尖角"><svg class="i" aria-hidden="true"><use href="#i-node"/></svg>${isSmooth ? '转尖角' : '转平滑'}</button>
+      ${nodeTypeBarHTML('set-eye-patch-node-type', nodeType)}
+      <div class="node-actions node-actions-2">
         <button type="button" class="mini-action" data-action="insert-eye-patch-node" title="在当前节点后插入节点"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>加点</button>
         <button type="button" class="mini-action danger" data-action="delete-eye-patch-node" ${nodeCount <= 3 ? 'disabled' : ''} title="删除当前节点"><svg class="i" aria-hidden="true"><use href="#i-minus"/></svg>删点</button>
       </div>

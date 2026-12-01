@@ -5,11 +5,13 @@
 import { EYE_TONES, GROUPS, GROUP_MAP, MOTIFS, PALETTES, PRESETS } from './config.js';
 import { clamp, escapeHTML, hashSeed, makeRandomSeed, mulberry32, normalizeSeed } from './utils.js';
 import {
+  applyNodeType,
   bestHandleNodeIndex,
   cloneFurMask,
   cloneMark,
   copyNode,
   expandMirroredFurNodes,
+  getNodeType,
   inferZoneFromNodes,
   isFurNodeCenterLocked,
   isFurNodePinned,
@@ -550,42 +552,32 @@ export function deleteSelectedNode() {
   showToast('<b>节点已删除</b> <span class="mono">轮廓实时重算</span>');
 }
 
+const NODE_TYPE_LABELS = {
+  smooth: { name: '曲线点', desc: '两侧切线保持共线平滑' },
+  corner: { name: '尖角点', desc: '两侧切线手柄可独立拖拽' },
+  straight: { name: '直线点', desc: '无曲线切线手柄 · 直线连接' }
+};
+
+export function setNodeType(nextType) {
+  if (!NODE_TYPE_LABELS[nextType]) return;
+  const mark = getSelectedMark();
+  const node = getSelectedNode(mark);
+  if (!mark || !node) return;
+  if (getNodeType(node) === nextType) return;
+  pushHistory();
+  applyNodeType(mark.nodes, state.selectedNode, nextType, { closed: true });
+  renderMarks({ animate: false });
+  renderSelectionOverlay();
+  renderUI();
+  const meta = NODE_TYPE_LABELS[nextType];
+  showToast(`<b>节点已切换为${meta.name}</b> <span class="mono">${meta.desc}</span>`);
+}
+
 export function toggleNodeSmooth() {
   const mark = getSelectedMark();
   const node = getSelectedNode(mark);
   if (!node) return;
-  pushHistory();
-  node.smooth = node.smooth === false;
-  if (node.smooth) {
-    const inLen = Math.hypot(node.hIn.x, node.hIn.y);
-    const outLen = Math.hypot(node.hOut.x, node.hOut.y);
-    if (outLen > 0.4) {
-      const len = Math.max(4, inLen || outLen * 0.85);
-      const dx = node.hOut.x / outLen;
-      const dy = node.hOut.y / outLen;
-      node.hIn = { x: -dx * len, y: -dy * len };
-    } else if (inLen > 0.4) {
-      const len = Math.max(4, outLen || inLen * 0.85);
-      const dx = -node.hIn.x / inLen;
-      const dy = -node.hIn.y / inLen;
-      node.hOut = { x: dx * len, y: dy * len };
-    } else {
-      const n = mark.nodes;
-      const idx = n.indexOf(node);
-      const prev = n[(idx - 1 + n.length) % n.length];
-      const next = n[(idx + 1) % n.length];
-      const tx = (next.x - prev.x) / 6;
-      const ty = (next.y - prev.y) / 6;
-      node.hIn = { x: -tx, y: -ty };
-      node.hOut = { x: tx, y: ty };
-    }
-  }
-  renderMarks({ animate: false });
-  renderSelectionOverlay();
-  renderUI();
-  showToast(
-    `<b>节点已切换为${node.smooth ? '平滑' : '尖角'}</b> <span class="mono">${node.smooth ? '切线保持共线' : '两侧手柄可独立拖拽'}</span>`
-  );
+  setNodeType(getNodeType(node) === 'smooth' ? 'corner' : 'smooth');
 }
 
 export function insertNodeAfterSelected() {
@@ -808,37 +800,29 @@ export function selectFurNode(index) {
   renderMarkPanel();
 }
 
+export function setFurNodeType(nextType) {
+  if (!NODE_TYPE_LABELS[nextType]) return;
+  const fur = state.furMask;
+  const idx = state.furMaskSelectedNode;
+  const node = fur.nodes[idx];
+  if (!node || isFurNodePinned(fur, idx)) return;
+  const centerLocked = isFurNodeCenterLocked(fur, idx);
+  if (getNodeType(node) === nextType) return;
+  pushHistory();
+  applyNodeType(fur.nodes, idx, nextType, { closed: false, centerLocked });
+  renderFurMask();
+  renderSelectionOverlay();
+  renderUI();
+  const meta = NODE_TYPE_LABELS[nextType];
+  showToast(`<b>边缘节点已切换为${meta.name}</b> <span class="mono">${meta.desc}</span>`);
+}
+
 export function toggleFurNodeSmooth() {
   const fur = state.furMask;
   const idx = state.furMaskSelectedNode;
   const node = fur.nodes[idx];
-  if (!node || isFurNodePinned(fur, idx) || isFurNodeCenterLocked(fur, idx)) return;
-  pushHistory();
-  node.smooth = node.smooth === false;
-  if (node.smooth) {
-    const inLen = Math.hypot(node.hIn.x, node.hIn.y);
-    const outLen = Math.hypot(node.hOut.x, node.hOut.y);
-    if (outLen > 0.4) {
-      const len = Math.max(4, inLen || outLen * 0.85);
-      node.hIn = { x: (-node.hOut.x / outLen) * len, y: (-node.hOut.y / outLen) * len };
-    } else if (inLen > 0.4) {
-      const len = Math.max(4, outLen || inLen * 0.85);
-      node.hOut = { x: (-node.hIn.x / inLen) * len, y: (-node.hIn.y / inLen) * len };
-    } else {
-      const prev = fur.nodes[idx - 1];
-      const next = fur.nodes[idx + 1];
-      if (prev && next) {
-        const tx = (next.x - prev.x) / 6;
-        const ty = (next.y - prev.y) / 6;
-        node.hIn = { x: -tx, y: -ty };
-        node.hOut = { x: tx, y: ty };
-      }
-    }
-  }
-  renderFurMask();
-  renderSelectionOverlay();
-  renderUI();
-  showToast(`<b>边缘节点已切换为${node.smooth ? '平滑' : '尖角'}</b>`);
+  if (!node || isFurNodePinned(fur, idx)) return;
+  setFurNodeType(getNodeType(node) === 'smooth' ? 'corner' : 'smooth');
 }
 
 export function insertFurNodeAfterSelected() {
@@ -979,36 +963,26 @@ export function selectEyePatchNode(index) {
   renderMarkPanel();
 }
 
+export function setEyePatchNodeType(nextType) {
+  if (!NODE_TYPE_LABELS[nextType]) return;
+  const shape = getSelectedEyePatch();
+  const node = getSelectedEyePatchNode(shape);
+  if (!shape || !node) return;
+  if (getNodeType(node) === nextType) return;
+  pushHistory();
+  applyNodeType(shape.nodes, state.eyePatchSelectedNode, nextType, { closed: true });
+  renderEyePatch();
+  renderSelectionOverlay();
+  renderUI();
+  const meta = NODE_TYPE_LABELS[nextType];
+  showToast(`<b>眼周节点已切换为${meta.name}</b> <span class="mono">${meta.desc}</span>`);
+}
+
 export function toggleEyePatchNodeSmooth() {
   const shape = getSelectedEyePatch();
   const node = getSelectedEyePatchNode(shape);
   if (!shape || !node) return;
-  pushHistory();
-  node.smooth = node.smooth === false;
-  if (node.smooth) {
-    const inLen = Math.hypot(node.hIn.x, node.hIn.y);
-    const outLen = Math.hypot(node.hOut.x, node.hOut.y);
-    if (outLen > 0.4) {
-      const len = Math.max(4, inLen || outLen * 0.85);
-      node.hIn = { x: (-node.hOut.x / outLen) * len, y: (-node.hOut.y / outLen) * len };
-    } else if (inLen > 0.4) {
-      const len = Math.max(4, outLen || inLen * 0.85);
-      node.hOut = { x: (-node.hIn.x / inLen) * len, y: (-node.hIn.y / inLen) * len };
-    } else {
-      const n = shape.nodes;
-      const idx = n.indexOf(node);
-      const prev = n[(idx - 1 + n.length) % n.length];
-      const next = n[(idx + 1) % n.length];
-      const tx = (next.x - prev.x) / 6;
-      const ty = (next.y - prev.y) / 6;
-      node.hIn = { x: -tx, y: -ty };
-      node.hOut = { x: tx, y: ty };
-    }
-  }
-  renderEyePatch();
-  renderSelectionOverlay();
-  renderUI();
-  showToast(`<b>眼周节点已切换为${node.smooth ? '平滑' : '尖角'}</b>`);
+  setEyePatchNodeType(getNodeType(node) === 'smooth' ? 'corner' : 'smooth');
 }
 
 export function insertEyePatchNodeAfterSelected() {

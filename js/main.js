@@ -64,8 +64,11 @@ import {
   selectFurNode,
   selectMarkById,
   selectNode,
+  setEyePatchNodeType,
   setEyeTone,
+  setFurNodeType,
   setInk,
+  setNodeType,
   setPalette,
   setSelectedMarkGroup,
   setTool,
@@ -125,6 +128,7 @@ function handleMarkPanelClick(evt) {
   if (action === 'duplicate-mark') { duplicateSelectedMark(); return; }
   if (action === 'delete-mark') { deleteSelectedMark(); return; }
   if (action === 'toggle-mark-mirror') { toggleSelectedMarkMirror(); return; }
+  if (action === 'set-node-type') { setNodeType(actionEl.dataset.nodeType); return; }
   if (action === 'toggle-smooth') { toggleNodeSmooth(); return; }
   if (action === 'insert-node') { insertNodeAfterSelected(); return; }
   if (action === 'delete-node') { deleteSelectedNode(); return; }
@@ -146,6 +150,7 @@ function handleMarkPanelClick(evt) {
   if (action === 'reset-fur-mask') { resetFurMask(); return; }
   if (action === 'toggle-fur-mirror') { toggleFurMaskMirror(); return; }
   if (action === 'select-fur-node') { selectFurNode(Number(actionEl.dataset.node)); return; }
+  if (action === 'set-fur-node-type') { setFurNodeType(actionEl.dataset.nodeType); return; }
   if (action === 'toggle-fur-smooth') { toggleFurNodeSmooth(); return; }
   if (action === 'insert-fur-node') { insertFurNodeAfterSelected(); return; }
   if (action === 'delete-fur-node') { deleteSelectedFurNode(); return; }
@@ -154,6 +159,7 @@ function handleMarkPanelClick(evt) {
   if (action === 'reset-eye-patch') { resetEyePatch(); return; }
   if (action === 'toggle-eye-patch-mirror') { toggleEyePatchMirror(); return; }
   if (action === 'select-eye-patch-node') { selectEyePatchNode(Number(actionEl.dataset.node)); return; }
+  if (action === 'set-eye-patch-node-type') { setEyePatchNodeType(actionEl.dataset.nodeType); return; }
   if (action === 'toggle-eye-patch-smooth') { toggleEyePatchNodeSmooth(); return; }
   if (action === 'insert-eye-patch-node') { insertEyePatchNodeAfterSelected(); return; }
   if (action === 'delete-eye-patch-node') { deleteSelectedEyePatchNode(); }
