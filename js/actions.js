@@ -38,6 +38,7 @@ import {
   state
 } from './state.js';
 import { buildGeneratedMarks, generateForehead, makeExtraMark, numberMarks } from './generator.js';
+import { createDefaultMarks } from './default-marks.js';
 import { parseSvgText } from './importer.js';
 import {
   renderConstraintChips,
@@ -388,12 +389,14 @@ export function applyPreset(presetId, { record = true, animate = true, notify = 
   state.furMaskSelected = false;
   state.eyePatchSelectedId = null;
   els.constraintToggle.checked = true;
-  state.marks = buildGeneratedMarks({
-    seed: preset.seed,
-    constrained: true,
-    motif: preset.motif,
-    preserveLocks: false
-  }).map(m => ({ ...m, mirrored: true }));
+  state.marks = preset.useDefaultMarks
+    ? createDefaultMarks()
+    : buildGeneratedMarks({
+        seed: preset.seed,
+        constrained: true,
+        motif: preset.motif,
+        preserveLocks: false
+      }).map(m => ({ ...m, mirrored: true }));
   renderStaticFace();
   renderFurMask();
   renderMarks({ animate });
@@ -450,10 +453,12 @@ export function resetLookToPreset() {
   state.motif = preset.motif;
   const style = { ...preset.style };
   const rng = mulberry32(hashSeed(`reset-look|${state.seed}|${preset.id}|${preset.motif}`));
-  const forehead = numberMarks(generateForehead(rng, preset.motif, style)).map(m => ({
-    ...m,
-    mirrored: true
-  }));
+  const forehead = preset.useDefaultMarks
+    ? createDefaultMarks().filter(m => m.groupId === 'forehead')
+    : numberMarks(generateForehead(rng, preset.motif, style)).map(m => ({
+        ...m,
+        mirrored: true
+      }));
   state.marks = [...forehead, ...state.marks.filter(m => m.groupId !== 'forehead')];
   const all = [];
   for (const g of GROUPS) all.push(...state.marks.filter(m => m.groupId === g.id));

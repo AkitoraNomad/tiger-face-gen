@@ -15,6 +15,7 @@ import {
   state
 } from './state.js';
 import { buildGeneratedMarks } from './generator.js';
+import { createDefaultMarks } from './default-marks.js';
 import { preloadTigerAssets } from './tiger-base.js';
 import {
   renderConstraintChips,
@@ -577,12 +578,14 @@ function init() {
   state.seed = preset.seed;
   state.constrained = true;
   state.mirrorMode = true;
-  state.marks = buildGeneratedMarks({
-    seed: preset.seed,
-    constrained: true,
-    motif: preset.motif,
-    preserveLocks: false
-  }).map(m => ({ ...m, mirrored: true }));
+  state.marks = preset.useDefaultMarks
+    ? createDefaultMarks()
+    : buildGeneratedMarks({
+        seed: preset.seed,
+        constrained: true,
+        motif: preset.motif,
+        preserveLocks: false
+      }).map(m => ({ ...m, mirrored: true }));
 
   renderStaticFace();
   renderFurMask();

@@ -81,7 +81,7 @@ export const PALETTES = {
     furLight: '#f1b979', fur: '#dc8232', furMid: '#c97a3c', furDark: '#a25a31', furDeep: '#743d27',
     hair: '#965423',
     creamLight: '#fcf4e5', cream: '#f4e5cb', creamShade: '#ddc39f', creamEdge: '#c9aa82',
-    ink: '#2d1c12', eyeTone: 'ice',
+    ink: '#581d26', eyeTone: 'ice',
     innerEar: '#b27661', innerEarDark: '#7f4b3e',
     noseLight: '#df8984', nose: '#cf746f', noseDark: '#7a3f3c',
     mouth: '#2a1a14', blush: '#b76849'
@@ -146,6 +146,7 @@ export const EYE_TONES = {
 };
 
 export const INK_SWATCHES = [
+  { name: '绛褐', value: '#581d26' },
   { name: '深褐', value: '#2d1c12' },
   { name: '乌墨', value: '#1e1915' },
   { name: '赤褐', value: '#56291a' },
@@ -166,10 +167,11 @@ export const PRESETS = [
   {
     id: 'bengal', name: '孟加拉', en: 'BENGAL', plate: 'NO. 01',
     seed: 'B-0324', paletteId: 'bengal', motif: 'wang',
-    tagline: '眉心菱纹 · 长颊弧刃',
+    useDefaultMarks: true,
+    tagline: '王纹电颊 · 眼瘢双刃',
     ranges: { brow: [2, 2], cheek: [3, 4], jaw: [1, 2], muzzle: [0, 1] },
     style: { width: 1.0, length: 1.0, curve: 1.0, noise: 0.85 },
-    note: '长颊主纹 · 眼尾弧钩'
+    note: '默认提取面纹 · 额王电颊'
   },
   {
     id: 'snow', name: '霜白', en: 'SNOW', plate: 'NO. 02',
