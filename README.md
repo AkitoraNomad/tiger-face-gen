@@ -1,4 +1,4 @@
-# 虎兽人面纹工坊 · Tiger Mark Studio
+# 虎兽人面纹编辑器 · Tiger Mark Editor
 
 一个纯前端、零构建依赖的虎兽人正面面纹矢量编辑器与生成器，基于原生 HTML / CSS / ES Modules 与 SVG 贝塞尔路径实现。
 
